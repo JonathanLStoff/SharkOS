@@ -1,0 +1,11 @@
+App(
+    appid="sharkos_control",
+    name="SharkOS Control",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="sharkos_control_app",
+    requires=["gui", "bt"],
+    stack_size=6 * 1024,
+    fap_category="Tools",
+    fap_description="Wireless BLE control of SharkOS ESP32-S3",
+    fap_version="1.0",
+)

@@ -32,7 +32,10 @@ else
   JAVA_17 ?= $(JAVA_HOME)
 endif
 
-.PHONY: help android-run android-apk-test apk-run flash flash_v2 flash-serial install check-java
+.PHONY: help android-run android-apk-test apk-run flash flash_v2 flash-serial install check-java hw-test hw-test-boot hw-test-cc1101 flash-test omporch omporch-status scan-900
+
+# Cross-platform Python 3 detection (macOS uses python3; Windows may expose python or py)
+PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
 
 help:
 	@echo "Usage: make <target>"
@@ -40,6 +43,23 @@ help:
 	@echo "  apk-run        - build, deploy, and launch Android app"
 	@echo "  android-run    - install, run and log Android app"
 	@echo "  deps           - install Arduino core + libraries for ESP32 firmware"
+	@echo "  flash          - compile & upload ESP32-S3 firmware (auto-detects port or: make flash PORT=COM4)"
+	@echo "  hw-test        - run real-world hardware test suite from PC (macOS + Windows)"
+	@echo "  hw-test-boot   - reset ESP32-S3 and verify boot diagnostic sequence"
+	@echo "  hw-test-cc1101 - run CC1101 bidirectional RF loopback test only"
+	@echo "  flash-test     - compile, flash ESP32-S3, and run real-world hardware tests"
+	@echo "  omporch        - run 24h ESP32 natural-language RF orchestrator (TASK=\"...\" [PORT=COM4] [HOURS=24])"
+	@echo "  omporch-status - show latest omporch handoff summary"
+	@echo "  scan-900       - run 24h 900 MHz + sub-harmonics JSONL logger (no AI)"
+
+scan-900:
+	@$(PYTHON) tools/scan_900mhz_24h.py $(if $(PORT),--port "$(PORT)",) $(if $(HOURS),--hours "$(HOURS)",) $(if $(OUT),--out "$(OUT)",) $(ARGS)
+
+omporch:
+	@$(PYTHON) tools/omporch.py --task "$(or $(TASK),find this hex: $(or $(HEX),0x00000374362a) on any possible frequency)" $(if $(PORT),--port "$(PORT)",) --max-hours "$(or $(HOURS),24)" $(if $(AI_CMD),--ai-cmd "$(AI_CMD)",) $(if $(TASK_ID),--task-id "$(TASK_ID)",) $(ARGS)
+
+omporch-status:
+	@$(PYTHON) tools/omporch.py --status --task "$(or $(TASK),find this hex: $(or $(HEX),0x00000374362a) on any possible frequency)" $(if $(TASK_ID),--task-id "$(TASK_ID)",) $(ARGS)
 
 # ---------------------------------------------------------------------------
 # install — set up everything needed to build SharkOS from scratch.
@@ -332,6 +352,11 @@ cargo-build: check-java
 .PHONY: deps install-libs
 deps: install-libs
 
+# Re-apply SharkOS tweaks to IDF-managed components (managed_components/ is gitignored and
+# regenerated from dependencies.lock). Run after `idf.py reconfigure`, before `idf.py build`.
+patch-components:
+	@python tools/patch_managed_components.py
+
 install-libs:
 	@echo "Ensuring ESP32 core + required libraries are installed (using $(ARDUINO_CLI))..."
 	@$(ARDUINO_CLI) core update-index || true
@@ -364,13 +389,10 @@ flash:
 	FQBN_V2=$${FQBN_V2:-esp32:esp32:esp32s3:CDCOnBoot=cdc,UploadSpeed=921600,FlashMode=qio,FlashSize=$${FLASHSIZE:-16M},PartitionScheme=app3M_fat9M_16MB,PSRAM=opi}; \
 	if [ -n "$$_ARG" ]; then \
 		PORT="$$_ARG"; \
-	else \
-		PORT=$${PORT:-$$(ls /dev/cu.* /dev/tty.* 2>/dev/null | egrep -i 'usbmodem' | head -n1)}; \
-		if [ -z "$$PORT" ]; then \
-			PORT=$$(ls /dev/cu.* /dev/tty.* 2>/dev/null | egrep -i 'usbserial|ttyUSB|ttyACM|CP210|FTDI|wch' | grep -vi Bluetooth | head -n1); \
-		fi; \
+	elif [ -z "$$PORT" ]; then \
+		PORT=$$($(PYTHON) -c "import sys; sys.path.insert(0,'tools'); import run_hw_tests as t; print(t.detect_esp32_port() or '')"); \
 	fi; \
-	if [ -z "$$PORT" ]; then echo "No serial port detected. Usage: make flash COM4  (or set PORT=)"; exit 1; fi; \
+	if [ -z "$$PORT" ]; then echo "No serial port detected. Usage: make flash PORT=COM4  (or PORT=/dev/cu.usbmodem*)"; exit 1; fi; \
 	echo "Using port: $$PORT"; \
 	echo "Using FQBN: $$FQBN_V2"; \
 	$(ARDUINO_CLI) compile --fqbn "$$FQBN_V2" main && \
@@ -379,6 +401,40 @@ flash:
 # Absorb the COM port argument so make doesn't try to build it as a target
 COM%:
 	@true
+
+# ---------------------------------------------------------------------------
+# Cross-platform (macOS + Windows) real-world hardware test targets
+# Usage:
+#   make hw-test                    (auto-detects ESP32 port on macOS/Windows)
+#   make hw-test PORT=COM4          (explicit Windows port)
+#   make hw-test PORT=/dev/cu.usbmodem1101  (explicit macOS port)
+#   make hw-test-boot               (reset board and verify boot diag)
+#   make flash-test                 (compile + flash + run hw-test)
+# ---------------------------------------------------------------------------
+hw-test:
+	$(PYTHON) tools/run_hw_tests.py $(if $(PORT),--port "$(PORT)",) --reset --cmd diag.run --timeout 60
+
+hw-test-boot:
+	$(PYTHON) tools/run_hw_tests.py $(if $(PORT),--port "$(PORT)",) --reset --boot-diag --timeout 60
+
+hw-test-cc1101:
+	$(PYTHON) tools/run_hw_tests.py $(if $(PORT),--port "$(PORT)",) --cmd diag.cc1101 --timeout 30
+
+ha-deploy:
+	$(PYTHON) tools/deploy_ha_sharkos.py
+
+flash-test:
+	@FQBN_V2=$${FQBN_V2:-esp32:esp32:esp32s3:CDCOnBoot=cdc,UploadSpeed=921600,FlashMode=qio,FlashSize=$${FLASHSIZE:-16M},PartitionScheme=app3M_fat9M_16MB,PSRAM=opi}; \
+	DETECTED_PORT="$(PORT)"; \
+	if [ -z "$$DETECTED_PORT" ]; then \
+		DETECTED_PORT=$$($(PYTHON) -c "import sys; sys.path.insert(0,'tools'); import run_hw_tests as t; print(t.detect_esp32_port() or '')"); \
+	fi; \
+	if [ -z "$$DETECTED_PORT" ]; then echo "No ESP32 port detected. Pass PORT=COM4 or PORT=/dev/cu.usbmodem*"; exit 1; fi; \
+	echo "Compiling + flashing $$DETECTED_PORT ($$FQBN_V2)..."; \
+	$(ARDUINO_CLI) compile --fqbn "$$FQBN_V2" main && \
+	$(ARDUINO_CLI) upload -p "$$DETECTED_PORT" --fqbn "$$FQBN_V2" main && \
+	sleep 2 && \
+	$(PYTHON) tools/run_hw_tests.py --port "$$DETECTED_PORT" --reset --cmd diag.run --timeout 60
 
 # Android Targets
 # Using Tauri for UI, so standard cargo-apk/gradle targets are replaced by tauri-mobile

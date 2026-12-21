@@ -146,7 +146,6 @@ private:
   void GDO0_Set (void);
   void Reset (void);
   void setSpi(void);
-  void RegConfigSettings(void);
   void Calibrate(void);
   void Split_PKTCTRL0(void);
   void Split_PKTCTRL1(void);
@@ -155,6 +154,7 @@ private:
   void Split_MDMCFG4(void);
 public:
   ELECHOUSE_CC1101();                   // constructor — initialises all member state
+  void RegConfigSettings(void);         // restore full SmartRF register defaults after SRES
   void setSPIBus(SPIClass *bus);        // assign a custom SPI peripheral (e.g. HSPI for radio #2)
   void resetSpiInit(void);              // force the next SpiStart() to re-run _spiBus->begin()
   void Init(void);

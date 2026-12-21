@@ -1,0 +1,3 @@
+[submodule "external/NoModem"]
+	path = external/NoModem
+	url = https://github.com/jonathanmuller/NoModem

@@ -7,10 +7,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEUtils.h>
-#include <BLE2902.h>
+#include <BLE.h>  // arduino-esp32 4.0.0 unified BLE API (replaces BLEDevice/BLEServer/BLEUtils/BLE2902)
 // U8g2 library removed — DummyU8g2 provides headless no-op stubs.
 // Stub out macros and font symbols that the codebase still references.
 #ifndef U8X8_PROGMEM
@@ -30,7 +27,7 @@
 #define u8g2_font_profont15_tr    nullptr
 #include <WiFi.h>
 #include <esp_wifi.h>
-#include "USBHIDKeyboard.h"
+// #include "USBHIDKeyboard.h"  // USB HID (BadUSB) disabled — selective compilation drops the USB lib; all Keyboard.* usage is already commented out
 #include <esp_system.h>
 #include <esp_chip_info.h>
 
@@ -81,6 +78,8 @@ struct blescanner_Device {
   int rssi;
   String manufacturer;
   String deviceType;
+  String rawHex;
+  uint8_t addrType = 0;
 };
 struct wifi_Network {
   String ssid;
@@ -208,22 +207,37 @@ extern String base64_encode(const uint8_t *data, size_t len);
 #include <RF24.h>
 #include <IRremote.h>
 #include <Adafruit_PN532.h>
-#include <BLEScan.h>
 //#include <BleMouse.h>
 
 extern Preferences prefs;           // NVS storage
-extern BLECharacteristic *pStatusChar;
-extern BLECharacteristic *pMenuChar;
-extern BLECharacteristic *pCmdChar;
+extern BLECharacteristic pStatusChar;   // v4 value handles (null-testable with if(!handle))
+extern BLECharacteristic pMenuChar;
+extern BLECharacteristic pCmdChar;
+extern volatile bool g_statusNotifyOn;  // v4: set by pStatusChar.onSubscribe (replaces pStatus2902 CCCD)
+
+// v4 BLE: characteristic value is raw bytes; SharkOS commands/JSON are text.
+static inline String bleReadValue(BLECharacteristic &c) {
+  size_t n = 0;
+  const uint8_t *d = c.getValue(&n);
+  return (d && n) ? String((const char *)d, n) : String();
+}
 extern bool paired;
 extern bool pairingMode;
 extern volatile bool anyConnected;
 extern int batteryPercent;
 
+// Flipper Zero BLE Central bridge (main/flipper_ble.ino)
+extern bool g_flipperConnected;
+extern String g_flipperMac;
+void flipperBleSend(const char *s);
+void flipperBleTick();
+bool flipperBleConnectNow(int scanSec);
+void flipperBleDisconnect();
+
 // Shared globals from hardware-utils.ino (make them visible to other modules)
 //extern USBHIDKeyboard Keyboard;
 //extern BleMouse mouse_ble;
-extern BLEServer *pServer;
+extern BLEServer pServer;
 extern bool scanningRadio;
 extern String disruptorActive;
 
@@ -277,11 +291,12 @@ extern bool sendingIr;
 
 extern std::vector<blescanner_Device> blescanner_devices;
 extern int blescanner_selectedIndex;
-extern BLEScan* blescanner_pBLEScan;
+extern BLEScan blescanner_pBLEScan;
 
 // BLE emulator state (defined in ble-emulator.ino)
 extern bool g_bleEmulating;
 extern String g_bleEmulateName;
+void ble_emulate_tick();
 
 // ── Control-transport exclusivity (BLE vs WiFi) ──
 // The first transport to pair locks out the other until reboot.
@@ -495,6 +510,41 @@ extern bool radioOk_nrf24;
 extern bool radioOk_ir;
 void bootRadioTest();
 String getRadioStatusJson();  // run during setup() to test all radios
+
+// --- Real-world hardware self-test / boot diagnostics (hw_diag.ino) ---
+struct HwDiagResult {
+  bool   cc1101_1to2   = false;
+  bool   cc1101_2to1   = false;
+  int    cc1101_rssi_12 = -128;
+  int    cc1101_rssi_21 = -128;
+  String cc1101_mod    = "";
+  bool   ble_scan_ok   = false;
+  int    ble_count     = 0;
+  bool   ble_emu_ok    = false;
+  bool   wifi_scan_ok  = false;
+  int    wifi_count    = 0;
+  bool   lora_ok       = false;
+  int    lora_rssi     = -128;
+  bool   nfc_ok        = false;
+  uint32_t nfc_fw      = 0;
+  bool   nfc_tag       = false;
+  bool   ir_ok         = false;
+  bool   ir_loopback   = false;
+  bool   nrf24_present = false;
+  int    nrf24_busy_ch = 0;
+  bool   adc_ok        = false;
+  int    adc_avg       = 0;
+};
+extern HwDiagResult g_hwDiag;
+extern String       g_bootDiagJson;
+extern bool         g_bootDiagRunning;
+extern bool         g_bootDiagDone;
+extern bool         g_bootDiagPendingAck;
+String hwDiagRunAll(bool isBoot = false);
+String hwDiagBuildJson();
+void   hwDiagHandleSerialCommand(const String &rawLine);
+int16_t loraSmartBegin(float freqMhz = 915.0f);
+bool    ensureStorageMounted();
 
 // CC1101 / LoRa functions
 void cc1101Read();

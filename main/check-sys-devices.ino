@@ -1,5 +1,6 @@
 #include "globals.h"
 #include <ArduinoJson.h>
+#include <FFat.h>
 
 extern SPIClass cc1101_spi2;
 extern ELECHOUSE_CC1101 cc1101_driver_1;
@@ -31,23 +32,16 @@ void bootRadioTest() {
 
   // ── LoRa (LLCC68): attempt init ──
   {
-    // Idle CC1101 radios that share the HSPI bus so they don't interfere
-    cc1101_driver_1.SpiStrobe(CC1101_SIDLE);
-    cc1101_driver_2.SpiStrobe(CC1101_SIDLE);
-    digitalWrite(CC1101_2_CS, HIGH);   // ensure CC1101 #2 CS is de-asserted
-    delay(10);                          // allow SPI bus to settle
-
-    // LLCC68 begin: freq, bw, sf, cr, syncWord, power, preamble, tcxoVoltage, useLDO
-    // tcxoVoltage=0 → XTAL (LLCC68 default); useLDO=false → DC-DC
-    int16_t state = lora.begin(915.0);
+    int16_t state = loraSmartBegin(915.0f);
     if (state == RADIOLIB_ERR_NONE) {
       radioOk_lora = true;
-      Serial.println("[bootRadioTest] LoRa (LLCC68) OK");
+      Serial.println("[bootRadioTest] LoRa (LLCC68) SPI begin OK");
       lora.standby();
     } else {
       radioOk_lora = false;
       Serial.printf("[bootRadioTest] LoRa (LLCC68) FAIL (state=%d)\n", state);
     }
+    digitalWrite(LORA_NSS, HIGH);
   }
 
   // ── NFC (PN532): already probed in deviceSetup while SPI bus was in correct state ──
@@ -106,6 +100,16 @@ String getRadioStatusJson() {
   doc["ble_paired"]  = paired;
   doc["ble_connected"] = anyConnected;
   doc["uptime_sec"] = (unsigned long)(millis() / 1000);
+  if (g_bootDiagDone) {
+    JsonObject diag = doc["diag"].to<JsonObject>();
+    diag["cc1101_1to2"] = g_hwDiag.cc1101_1to2 ? "pass" : "fail";
+    diag["cc1101_2to1"] = g_hwDiag.cc1101_2to1 ? "pass" : "fail";
+    diag["rssi_12"]     = g_hwDiag.cc1101_rssi_12;
+    diag["rssi_21"]     = g_hwDiag.cc1101_rssi_21;
+    diag["ble_cnt"]     = g_hwDiag.ble_count;
+    diag["wifi_cnt"]    = g_hwDiag.wifi_count;
+    diag["adc"]         = g_hwDiag.adc_avg;
+  }
   String result;
   serializeJson(doc, result);
   return result;
@@ -117,11 +121,50 @@ String getRadioStatusJson() {
 // unavailable.
 
 void i2cScan() {
-  notifyStatus("i2c.scan:disabled");
+  Wire.begin(41, 42); // Safe external header pins (avoids default GPIO 8/9 LoRa BUSY & CC1101 #2 GDO2 conflict)
+  JsonDocument doc;
+  JsonObject obj = doc["i2c_scan"].to<JsonObject>();
+  JsonArray devs = obj["devices"].to<JsonArray>();
+  for (uint8_t addr = 1; addr < 127; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      char hex[8];
+      snprintf(hex, sizeof(hex), "0x%02X", addr);
+      devs.add(hex);
+    }
+  }
+  obj["count"] = devs.size();
+  String out;
+  serializeJson(doc, out);
+  notifyStatus(out.c_str());
+}
+
+bool ensureStorageMounted() {
+  static bool mounted = false;
+  if (!mounted) {
+    mounted = FFat.begin(true);
+  }
+  return mounted;
 }
 
 void sdinfo_readStats() {
-  notifyStatus("sd.info:disabled");
+  bool mounted = ensureStorageMounted();
+  JsonDocument doc;
+  JsonObject sd = doc["sd_info"].to<JsonObject>();
+  sd["mounted"] = mounted;
+  sd["fs"]      = "FFat";
+  if (mounted) {
+    size_t total = FFat.totalBytes();
+    size_t used  = FFat.usedBytes();
+    sd["total_kb"] = (unsigned long)(total / 1024);
+    sd["used_kb"]  = (unsigned long)(used / 1024);
+    sd["free_kb"]  = (unsigned long)((total - used) / 1024);
+  } else {
+    sd["note"] = "FFat partition mount failed";
+  }
+  String out;
+  serializeJson(doc, out);
+  notifyStatus(out.c_str());
 }
 
 

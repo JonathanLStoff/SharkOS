@@ -80,30 +80,321 @@ fn run_action(action: &str, macaddy: &str, params: Option<String>) -> Result<Str
     }
 }
 
-// new helper command for executing algorithms implemented in Rust
+fn parse_hex_bytes(s: &str) -> Vec<u8> {
+    let clean: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    (0..clean.len() / 2)
+        .filter_map(|i| u8::from_str_radix(&clean[i * 2..i * 2 + 2], 16).ok())
+        .collect()
+}
+
+fn to_hex_string(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ")
+}
+
+// Execute real RF analysis & cryptographic algorithms implemented in Rust
 #[tauri::command]
 fn run_algorithm(name: &str, params: Option<String>) -> Result<String, String> {
     use crate::rf::algorithms;
     info!("[run_algorithm] {} params={:?}", name, params);
-    let result = match name {
-        "algo-symbol-timing" => {
-            // params might contain base64-encoded float samples or similar; ignore for now
-            algorithms::symbol_timing_estimator(&[]).map(|v| v.to_string())
+    let v: serde_json::Value = params
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or(serde_json::json!({}));
+
+    let hex_str = v["hex"].as_str().unwrap_or("");
+    let text_str = v["text"].as_str().unwrap_or("");
+    let key_str = v["key"].as_str().unwrap_or("");
+    let iv_str = v["iv"].as_str().unwrap_or("");
+    let shift = v["shift"].as_u64().unwrap_or(3) as u8;
+
+    let bytes = if !hex_str.is_empty() {
+        parse_hex_bytes(hex_str)
+    } else if !text_str.is_empty() {
+        text_str.as_bytes().to_vec()
+    } else {
+        vec![0xD3, 0x91, 0x53, 0x48, 0x41, 0x52, 0x4B]
+    };
+
+    let samples: Vec<f32> = if let Some(arr) = v["samples"].as_array() {
+        arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect()
+    } else {
+        bytes.iter().map(|&b| ((b as f32) - 128.0) / 128.0).collect()
+    };
+
+    let result: Result<String, &'static str> = match name {
+        "algo-symbol-timing" => algorithms::symbol_timing_estimator(&samples)
+            .map(|r| format!("{:.4} crossings/sample ({} samples)", r, samples.len())),
+        "algo-crc-recovery" => algorithms::crc_recovery_stub(&[bytes.clone()])
+            .map(|c| format!("CRC-32: 0x{}", c.to_uppercase())),
+        "algo-burst-cluster" => {
+            let ts: Vec<u64> = (0..bytes.len() as u64).map(|i| i * 35).collect();
+            algorithms::burst_clustering(&ts, &[]).map(|n| format!("{} burst cluster(s)", n))
         }
-        "algo-crc-recovery" => algorithms::crc_recovery_stub(&[]),
-        "algo-burst-cluster" => algorithms::burst_clustering(&[], &[]).map(|v| v.to_string()),
-        "algo-entropy" => algorithms::payload_entropy(&[]).map(|v| v.to_string()),
-        "algo-fingerprint" => algorithms::protocol_fingerprint(&[]),
-        "algo-fec-recover" => algorithms::fec_recovery_attempt(&[]).map(|v| base64::encode(v)),
-        "algo-blind-rate" => algorithms::blind_rate_estimate(&[]).map(|v| format!("{:?}", v)),
-        "algo-lora-detect" => algorithms::detect_lora_frames(&[]).map(|v| v.to_string()),
-        "algo-mod-ranker" => algorithms::modulation_ranker(&[]).map(|v| format!("{:?}", v)),
-        "algo-repeater-detector" => algorithms::repetition_detector(&[], &[]).map(|v| format!("{:?}", v)),
-        "algo-aes128" => algorithms::aes128_ecb_decrypt(&[0u8;16], &[]).map(|v| base64::encode(v)),
-        "algo-caesar" => Ok(algorithms::caesar_cipher_decrypt("hello", 3)),
+        "algo-entropy" => algorithms::payload_entropy(&bytes)
+            .map(|e| format!("{:.3} bits/byte (len={})", e, bytes.len())),
+        "algo-fingerprint" => algorithms::protocol_fingerprint(&bytes),
+        "algo-fec-recover" => algorithms::fec_recovery_attempt(&bytes)
+            .map(|out| format!("Recovered ({}B): {}", out.len(), to_hex_string(&out))),
+        "algo-blind-rate" => algorithms::blind_rate_estimate(&samples)
+            .map(|rates| format!("Candidate sym/sample: {:?}", rates)),
+        "algo-lora-detect" => algorithms::detect_lora_frames(&samples)
+            .map(|n| format!("{} LoRa preamble burst(s)", n)),
+        "algo-mod-ranker" => algorithms::modulation_ranker(&samples)
+            .map(|r| r.iter().map(|(m, s)| format!("{}:{:.2}", m, s)).collect::<Vec<_>>().join("  ")),
+        "algo-repeater-detector" => {
+            let chunks: Vec<Vec<u8>> = bytes.chunks(4).map(|c| c.to_vec()).collect();
+            algorithms::repetition_detector(&[], &chunks)
+                .map(|idxs| format!("Repeated 4B block indices: {:?}", idxs))
+        }
+        "algo-aes128" => {
+            let mut key = [0u8; 16];
+            let kb = if key_str.len() == 32 { parse_hex_bytes(key_str) } else { key_str.as_bytes().to_vec() };
+            for (i, b) in kb.into_iter().take(16).enumerate() { key[i] = b; }
+            let mut padded = bytes.clone();
+            while padded.len() % 16 != 0 { padded.push(0); }
+            algorithms::aes128_ecb_decrypt(&key, &padded).map(|out| {
+                format!("HEX: {} | TXT: {}", to_hex_string(&out), String::from_utf8_lossy(&out))
+            })
+        }
+        "algo-aes256" => {
+            let mut key = [0u8; 32];
+            let mut iv = [0u8; 16];
+            let kb = if key_str.len() == 64 { parse_hex_bytes(key_str) } else { key_str.as_bytes().to_vec() };
+            let ib = if iv_str.len() == 32 { parse_hex_bytes(iv_str) } else { iv_str.as_bytes().to_vec() };
+            for (i, b) in kb.into_iter().take(32).enumerate() { key[i] = b; }
+            for (i, b) in ib.into_iter().take(16).enumerate() { iv[i] = b; }
+            let mut padded = bytes.clone();
+            while padded.len() % 16 != 0 { padded.push(0); }
+            algorithms::aes256_cbc_decrypt(&key, &iv, &padded).map(|out| {
+                format!("HEX: {} | TXT: {}", to_hex_string(&out), String::from_utf8_lossy(&out))
+            })
+        }
+        "algo-rc4" => {
+            let kb = if key_str.is_empty() { b"shark".to_vec() } else { key_str.as_bytes().to_vec() };
+            let out = algorithms::rc4_decrypt(&kb, &bytes);
+            Ok(format!("HEX: {} | TXT: {}", to_hex_string(&out), String::from_utf8_lossy(&out)))
+        }
+        "algo-chacha20" => {
+            let mut key = [0u8; 32];
+            let mut nonce = [0u8; 12];
+            for (i, b) in key_str.bytes().take(32).enumerate() { key[i] = b; }
+            for (i, b) in iv_str.bytes().take(12).enumerate() { nonce[i] = b; }
+            let out = algorithms::chacha20_decrypt(&key, &nonce, &bytes);
+            Ok(format!("HEX: {} | TXT: {}", to_hex_string(&out), String::from_utf8_lossy(&out)))
+        }
+        "algo-xor" => {
+            let kb = if key_str.is_empty() { vec![0xAA] } else { key_str.as_bytes().to_vec() };
+            let out = algorithms::xor_cipher(&kb, &bytes);
+            Ok(format!("HEX: {} | TXT: {}", to_hex_string(&out), String::from_utf8_lossy(&out)))
+        }
+        "algo-des" => {
+            let mut key = [0u8; 8];
+            let kb = if key_str.len() == 16 && key_str.chars().all(|c| c.is_ascii_hexdigit()) {
+                parse_hex_bytes(key_str)
+            } else {
+                key_str.as_bytes().to_vec()
+            };
+            for (i, b) in kb.into_iter().take(8).enumerate() { key[i] = b; }
+            let mut padded = bytes.clone();
+            while padded.is_empty() || padded.len() % 8 != 0 { padded.push(0); }
+            algorithms::des_decrypt(&key, &padded).map(|out| {
+                format!("HEX: {} | TXT: {}", to_hex_string(&out), String::from_utf8_lossy(&out))
+            })
+        }
+        "algo-3des" => {
+            let mut key = [0u8; 24];
+            let kb = if key_str.len() == 48 && key_str.chars().all(|c| c.is_ascii_hexdigit()) {
+                parse_hex_bytes(key_str)
+            } else {
+                key_str.as_bytes().to_vec()
+            };
+            for (i, b) in kb.into_iter().take(24).enumerate() { key[i] = b; }
+            let mut padded = bytes.clone();
+            while padded.is_empty() || padded.len() % 8 != 0 { padded.push(0); }
+            algorithms::triple_des_decrypt(&key, &padded).map(|out| {
+                format!("HEX: {} | TXT: {}", to_hex_string(&out), String::from_utf8_lossy(&out))
+            })
+        }
+        "algo-blowfish" => {
+            let kb = if key_str.is_empty() { b"shark".to_vec() } else { key_str.as_bytes().to_vec() };
+            let mut padded = bytes.clone();
+            while padded.is_empty() || padded.len() % 8 != 0 { padded.push(0); }
+            algorithms::blowfish_decrypt(&kb, &padded).map(|out| {
+                format!("HEX: {} | TXT: {}", to_hex_string(&out), String::from_utf8_lossy(&out))
+            })
+        }
+        "algo-caesar" => {
+            let src = if text_str.is_empty() { "Khoor VkduNRV" } else { text_str };
+            Ok(algorithms::caesar_cipher_decrypt(src, shift))
+        }
+        "algo-vigenere" => {
+            let src = if text_str.is_empty() { "Lohsb" } else { text_str };
+            let k = if key_str.is_empty() { "shark" } else { key_str };
+            Ok(algorithms::vigenere_cipher_decrypt(src, k))
+        }
         _ => Err("unknown_algorithm"),
     };
     result.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_wifi_pcap(app: tauri::AppHandle, frames: Vec<wifi_tools::WifiCapturedFrame>, custom_path: Option<String>) -> Result<String, String> {
+    let raw_frames: Vec<Vec<u8>> = frames.iter().map(wifi_tools::frame_meta_to_80211).collect();
+    let pcap = wifi_tools::export_pcap(&raw_frames).map_err(|e| e.to_string())?;
+    let path = if let Some(p) = custom_path.filter(|s| !s.trim().is_empty()) {
+        std::path::PathBuf::from(p)
+    } else {
+        let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        dir.join(format!("sharkos_wifi_{}.pcap", ts))
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, &pcap).map_err(|e| e.to_string())?;
+    Ok(format!("Saved {} frames ({} bytes) -> {}", raw_frames.len(), pcap.len(), path.display()))
+}
+
+#[tauri::command]
+fn export_wifi_pcap_bytes(frames: Vec<wifi_tools::WifiCapturedFrame>) -> Result<Vec<u8>, String> {
+    let raw_frames: Vec<Vec<u8>> = frames.iter().map(wifi_tools::frame_meta_to_80211).collect();
+    wifi_tools::export_pcap(&raw_frames).map_err(|e| e.to_string())
+}
+
+const MAX_CAPTURE_LOG_BYTES: u64 = 512 * 1024 * 1024;
+
+#[tauri::command]
+fn append_capture_log(path: String, lines: Vec<String>) -> Result<u64, String> {
+    use std::io::Write;
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Capture file path is required before recording".into());
+    }
+    let p = std::path::Path::new(trimmed);
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let cur_size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    if cur_size >= MAX_CAPTURE_LOG_BYTES {
+        return Err(format!("512 MB file size limit reached ({} bytes)", cur_size));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+        .map_err(|e| e.to_string())?;
+    let mut written = cur_size;
+    for line in lines {
+        let need = line.len() as u64 + 1;
+        if written + need > MAX_CAPTURE_LOG_BYTES {
+            return Err("512 MB file size limit reached".into());
+        }
+        writeln!(file, "{}", line).map_err(|e| e.to_string())?;
+        written += need;
+    }
+    Ok(written)
+}
+
+#[tauri::command]
+fn default_capture_path(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("sharkos_ap_capture.ndjson").display().to_string())
+}
+
+#[tauri::command]
+fn read_capture_log(path: String, filter: Option<String>, limit: Option<usize>) -> Result<String, String> {
+    use std::io::{BufRead, BufReader};
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Provide a capture file path".into());
+    }
+    let p = std::path::Path::new(trimmed);
+    let file_size = std::fs::metadata(p).map_err(|e| e.to_string())?.len();
+    let f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let reader = BufReader::new(f);
+    let needle = filter.unwrap_or_default().trim().to_uppercase();
+    let max_items = limit.unwrap_or(200).clamp(1, 1000);
+    let mut total_lines = 0usize;
+    let mut matches: Vec<serde_json::Value> = Vec::new();
+    for line_res in reader.lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        total_lines += 1;
+        if !needle.is_empty() && !line.to_uppercase().contains(&needle) {
+            continue;
+        }
+        let val = serde_json::from_str::<serde_json::Value>(&line)
+            .unwrap_or_else(|_| serde_json::json!({ "raw": line }));
+        if matches.len() >= max_items {
+            matches.remove(0);
+        }
+        matches.push(val);
+    }
+    Ok(serde_json::json!({
+        "file_size": file_size,
+        "total_lines": total_lines,
+        "matches": matches,
+    })
+    .to_string())
+}
+
+#[tauri::command]
+fn analyze_wifi_frames(mode: &str, hex_frames: Vec<String>) -> Result<String, String> {
+    let raw: Vec<Vec<u8>> = hex_frames.iter().map(|h| parse_hex_bytes(h)).collect();
+    match mode {
+        "wpa" => wifi_tools::detect_wpa_handshake(&raw).map_err(|e| e.to_string()),
+        "tls" => wifi_tools::collect_tls_metadata(&raw).map_err(|e| e.to_string()),
+        _ => Err("unknown_mode".into()),
+    }
+}
+
+/// Lightweight HTTP/1.1 REST request helper (plain TCP, no external crate needed).
+#[tauri::command]
+async fn send_http_request(method: String, url: String, body: String) -> Result<String, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let clean = url.trim().trim_start_matches("http://");
+    let (host_port, path) = match clean.find('/') {
+        Some(idx) => (&clean[..idx], &clean[idx..]),
+        None => (clean, "/"),
+    };
+    let addr = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{}:80", host_port)
+    };
+    let start = std::time::Instant::now();
+    let mut stream = tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(&addr))
+        .await
+        .map_err(|_| format!("Timeout connecting to {}", addr))?
+        .map_err(|e| format!("Connect error: {}", e))?;
+
+    let req = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: SharkOS/1.0\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+        method.to_uppercase(),
+        path,
+        host_port,
+        body.len(),
+        body
+    );
+    stream.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
+    let mut resp = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut resp)).await;
+    let ms = start.elapsed().as_millis();
+    let text = String::from_utf8_lossy(&resp);
+    let preview: String = text.chars().take(1500).collect();
+    Ok(format!("{} ms · {} bytes\n\n{}", ms, resp.len(), preview))
 }
 
 // HTTPS decryption helper command
@@ -117,7 +408,7 @@ fn decrypt_https(data_b64: &str, key_b64: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn trigger_bluetooth_connection_screen(macaddy: &str) -> Vec<Vec<String>> {
+fn trigger_bluetooth_connection_screen(macaddy: &str, quiet: Option<bool>) -> Vec<Vec<String>> {
     info!(
         "[trigger_bluetooth_connection_screen] Requesting Bluetooth connection for MAC: {}",
         macaddy
@@ -147,7 +438,7 @@ fn trigger_bluetooth_connection_screen(macaddy: &str) -> Vec<Vec<String>> {
 
     let mac_opt = if macaddy.is_empty() { None } else { Some(macaddy) };
     let mut output = Vec::new();
-    match ensure_device_available(&mut env, &activity, mac_opt) {
+    match ensure_device_available(&mut env, &activity, mac_opt, quiet.unwrap_or(false)) {
         Ok(devices) => {
             for device in devices {
                 info!("Device: {} - {}", device.name, device.address);
@@ -172,44 +463,31 @@ fn trigger_bluetooth_connection_screen(macaddy: &str) -> Vec<Vec<String>> {
 }
 // Command macro to start listening
 #[tauri::command]
-fn start_sensor_listener(window: tauri::Window) {
-    // Determine if we are on Android
+fn start_sensor_listener(window: tauri::Window) -> Result<bool, String> {
     #[cfg(target_os = "android")]
     {
-        // On Android, we would initialize NDK sensors here.
-        // For now, let's simulate sensor data pumping.
-        // In a real app, you'd use `ndk::sensor` or JNI.
-        // See https://docs.rs/ndk/latest/ndk/sensor/index.html
-
-        let window_clone = window.clone();
-        thread::spawn(move || {
-            let mut x: f32 = 0.0;
-            loop {
-                // Simulate data
-                x += 0.1_f32;
-                let data = SensorData {
-                    x: x.sin(),
-                    y: (x * 0.5_f32).cos(),
-                    z: x.tan().max(-1.0_f32).min(1.0_f32),
-                    timestamp: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64,
-                };
-
-                // Emit event to frontend
-                if let Err(_) = window_clone.emit("sensor-update", &data) {
-                    break;
+        let _ = window;
+        let (vm, activity) = get_jni_and_activity().map_err(|e| format!("JNI init: {:?}", e))?;
+        let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {:?}", e))?;
+        let ok = env
+            .call_method(&activity, "startSensorListener", "()Z", &[])
+            .map_err(|e| {
+                if env.exception_check().unwrap_or(false) {
+                    env.exception_describe().ok();
+                    env.exception_clear().ok();
                 }
-
-                thread::sleep(Duration::from_millis(100)); // 10Hz
-            }
-        });
+                format!("startSensorListener call failed: {:?}", e)
+            })?
+            .z()
+            .map_err(|e| format!("startSensorListener bool: {:?}", e))?;
+        if ok {
+            return Ok(true);
+        }
+        return Err("Accelerometer unavailable".to_string());
     }
 
     #[cfg(not(target_os = "android"))]
     {
-        println!("Not running on Android, simulating sensors anyway.");
         let window_clone = window.clone();
         thread::spawn(move || {
             let mut x: f32 = 0.0;
@@ -218,68 +496,102 @@ fn start_sensor_listener(window: tauri::Window) {
                 let data = SensorData {
                     x: x.sin(),
                     y: (x * 0.5_f32).cos(),
-                    z: 0.0,
+                    z: 9.81,
                     timestamp: std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_millis() as u64,
                 };
-                if let Err(_) = window_clone.emit("sensor-update", &data) {
+                if window_clone.emit("sensor-update", &data).is_err() {
                     break;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
         });
+        Ok(true)
     }
 }
 
 #[tauri::command]
-fn cell_scan_start(window: tauri::Window) -> Result<(), String> {
-    // On Android: placeholder native stub (TODO: implement real TelephonyManager/JNI scan).
-    // Emits a single marker result immediately so the frontend can switch to native flow.
+fn stop_sensor_listener() -> Result<bool, String> {
     #[cfg(target_os = "android")]
     {
-        let window_clone = window.clone();
-        thread::spawn(move || {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            // Emit a single marker result to indicate native stub was invoked.
-            let res = CellScanResult {
-                mcc: 0,
-                mnc: 0,
-                cid: 0,
-                signal_dbm: -999,
-                timestamp: now,
-            };
-            let _ = window_clone.emit("cell-scan-result", &res);
-            let _ = window_clone.emit("cell-scan-status", &"native-stub-started");
-        });
-        return Ok(());
+        let (vm, activity) = get_jni_and_activity().map_err(|e| format!("JNI init: {:?}", e))?;
+        let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {:?}", e))?;
+        let ok = env
+            .call_method(&activity, "stopSensorListener", "()Z", &[])
+            .map_err(|e| {
+                if env.exception_check().unwrap_or(false) {
+                    env.exception_describe().ok();
+                    env.exception_clear().ok();
+                }
+                format!("stopSensorListener call failed: {:?}", e)
+            })?
+            .z()
+            .map_err(|e| format!("stopSensorListener bool: {:?}", e))?;
+        return Ok(ok);
     }
 
-    // Non-Android: keep existing simulated behavior for desktop/dev.
+    #[cfg(not(target_os = "android"))]
+    Ok(true)
+}
+
+#[tauri::command]
+fn cell_scan_start(window: tauri::Window) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        let (vm, activity) = get_jni_and_activity().map_err(|e| format!("JNI init: {:?}", e))?;
+        let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {:?}", e))?;
+        let jstr = env
+            .call_method(&activity, "cellScanStart", "()Ljava/lang/String;", &[])
+            .map_err(|e| {
+                if env.exception_check().unwrap_or(false) {
+                    env.exception_describe().ok();
+                    env.exception_clear().ok();
+                }
+                format!("cellScanStart call failed: {:?}", e)
+            })?
+            .l()
+            .map_err(|e| format!("cellScanStart obj: {:?}", e))?;
+        let json_str: String = env
+            .get_string(&jni::objects::JString::from(jstr))
+            .map_err(|e| format!("cellScanStart string: {:?}", e))?
+            .into();
+
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            if parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if let Some(cells) = parsed.get("cells").and_then(|v| v.as_array()) {
+                    for c in cells {
+                        let res = CellScanResult {
+                            mcc: c.get("mcc").and_then(|v| v.as_u64()).unwrap_or(0) as u16,
+                            mnc: c.get("mnc").and_then(|v| v.as_u64()).unwrap_or(0) as u16,
+                            cid: c.get("cid").and_then(|v| v.as_u64()).unwrap_or(0),
+                            signal_dbm: c.get("signal_dbm").and_then(|v| v.as_i64()).unwrap_or(-999) as i32,
+                            timestamp: c.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0),
+                        };
+                        let _ = window.emit("cell-scan-result", &res);
+                    }
+                }
+                let _ = window.emit("cell-scan-status", &"ok");
+            } else {
+                let err_msg = parsed.get("error").and_then(|v| v.as_str()).unwrap_or("error");
+                let _ = window.emit("cell-scan-status", &err_msg);
+            }
+        }
+        return Ok(json_str);
+    }
+
     #[cfg(not(target_os = "android"))]
     {
         let window_clone = window.clone();
-        thread::spawn(move || {
-            for i in 0..8u64 {
-                let res = CellScanResult {
-                    mcc: 310,
-                    mnc: 260,
-                    cid: 1000 + i,
-                    signal_dbm: -60 - (i as i32),
-                    timestamp: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64,
-                };
-                let _ = window_clone.emit("cell-scan-result", &res);
-                thread::sleep(Duration::from_millis(500));
-            }
+        let res = serde_json::json!({
+            "ok": true,
+            "operator": "Simulated",
+            "count": 1,
+            "cells": [{ "type": "LTE", "mcc": 310, "mnc": 260, "cid": 1000, "signal_dbm": -65, "registered": true }]
         });
-        return Ok(());
+        let _ = window_clone.emit("cell-scan-status", &"ok");
+        Ok(res.to_string())
     }
 }
 
@@ -432,11 +744,19 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             start_sensor_listener,
+            stop_sensor_listener,
             cell_scan_start,
             trigger_bluetooth_connection_screen,
             request_permissions,
             run_action,
             run_algorithm,
+            export_wifi_pcap,
+            export_wifi_pcap_bytes,
+            append_capture_log,
+            read_capture_log,
+            default_capture_path,
+            analyze_wifi_frames,
+            send_http_request,
             decrypt_https,
             sniffer_session_append,
             sniffer_session_page,

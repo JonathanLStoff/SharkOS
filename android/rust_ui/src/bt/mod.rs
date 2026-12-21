@@ -285,6 +285,7 @@ pub fn ensure_device_available(
     env: &mut JNIEnv,
     activity: &JObject,
     target_mac: Option<&str>,
+    quiet: bool, // launch-time lookup: never open Bluetooth settings
 ) -> Result<Vec<DeviceInfo>, jni::errors::Error> {
     // Step 1: Ensure Bluetooth is enabled (optional)
     info!("Ensuring Bluetooth is enabled...");
@@ -296,6 +297,12 @@ pub fn ensure_device_available(
         if is_device_bonded(env, mac)? {
             info!("Device with MAC {} is already bonded.", mac);
             return Ok(vec![]); // Already bonded, silent return
+        }
+    } else {
+        // Listing devices: only send the user to Bluetooth settings when nothing is paired yet.
+        let bonded = get_bonded_devices(env)?;
+        if quiet || !bonded.is_empty() {
+            return Ok(bonded);
         }
     }
     info!("Target device not bonded yet (or no target specified), prompting user...");

@@ -1,3859 +1,3663 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { readTextFile, writeFile } from '@tauri-apps/plugin-fs';
 import Chart from 'chart.js/auto';
-import { save } from '@tauri-apps/plugin-dialog';
-import { writeTextFile } from '@tauri-apps/plugin-fs';
-import { warn, debug, trace, info, error } from '@tauri-apps/plugin-log';
+import { loadIdentityAliases, resolveIdentity, setIdentityAlias, type IdentityKind } from './identity';
 
-import { currentMonitor } from '@tauri-apps/api/window';
-// `currentMonitor()` returns a Promise; we store its result when it arrives so
-// other code (and our screenSize helper) can use the actual monitor
-// dimensions later.  When the promise resolves we also update the
-// screenSize value via a small helper.
-let monitor: any = null;
+// ── State & Persistent Storage Keys ─────────────────────────────────────────
+const SAVED_MAC_KEY = 'sharkos_saved_mac';
+const SAVED_NAME_KEY = 'sharkos_saved_name';
+const SAVED_NFC_KEY = 'sharkos_saved_nfc';
+const SAVED_IR_KEY = 'sharkos_saved_ir';
+const SAVED_BLE_PROFILES_KEY = 'sharkos_ble_profiles_v1';
+const SAVED_QUICK_PROFILES_KEY = 'sharkos_quick_profiles_v1';
 
-// Use CSS-viewport dimensions (logical pixels).  `currentMonitor()` returns
-// physical pixels which are 2-3x larger on high-DPI Android screens and
-// caused the app/charts to overflow the visible area.
-let screenSize = { width: window.innerWidth, height: window.innerHeight };
+let selectedMac = localStorage.getItem(SAVED_MAC_KEY) || '';
+let selectedName = localStorage.getItem(SAVED_NAME_KEY) || '';
+let isConnected = false;
 
-function updateScreenSize() {
-  screenSize = { width: window.innerWidth, height: window.innerHeight };
-  // let CSS 100vw/100vh handle the .app container — no JS override needed
-}
-
-// recalc on orientation change or resize
-window.addEventListener('resize', updateScreenSize);
-currentMonitor().then(m => { monitor = m; /* logged only, no sizing */ }).catch(() => { monitor = null; });
-
-
-
-// Declare the AndroidBridge interface injected by MainActivity.kt
-// This provides runtime permission checking/requesting on Android.
-declare global {
-  interface Window {
-    AndroidBridge?: {
-      hasPermissions(permissionsJson: string): boolean;
-      requestPermissions(permissionsJson: string): void;
-    };
-  }
-}
-
-
-const menus = document.querySelectorAll<HTMLElement>('[id$="-menu"]');
-const charts = document.querySelectorAll<HTMLElement>(".chart-screen");
-
-// <-- UI state & helpers -->
-function showView(id: string) {
-  // Use the `hidden` attribute consistently so <section hidden> in HTML works.
-  document.querySelectorAll('section').forEach(s => {
-    s.hidden = true;
-    s.classList.add('hidden');
-  });
-  const el = document.getElementById(id);
-  if (el) {
-    el.hidden = false;
-    el.classList.remove('hidden');
-    // mark submenu panels active for styling when appropriate
-    if (id.endsWith('-menu')) {
-      el.classList.add('active');
-    }
-  }
-  // hide header controls when on main menu and clear selection state
-  ['recordBtn','playBtn','stopBtn'].forEach(cid => {
-    const c = document.getElementById(cid);
-    if (c) c.style.display = id === 'main-menu' ? 'none' : '';
-  });
-  if (id === 'main-menu') document.querySelectorAll('.menu-btn').forEach(b => b.classList.remove('selected'));
-}
-function hideMenus() {
-  info(`hideMenus: hiding ${menus.length} menu(s)`);
-  menus.forEach(menu => menu.classList.remove("active"));
-  menus.forEach(menu => menu.hidden = true);
-  
-}
-function hideAll() {
-  menus.forEach(menu => menu.classList.remove("active"));
-  menus.forEach(menu => menu.hidden = true);
-  charts.forEach(chart => chart.classList.remove("active"));
-  charts.forEach(chart => chart.hidden = true);
-}
-function showMenu(id: string) {
-  // Keep for semantic calls but delegate to showView so visibility
-  // and header controls stay consistent across the app.
-  info(`showMenu: ${id}`);
-  showView(id);
-}
-// NOTE: menu button handling is centralized in `setup()`'s wiring below.
-// The older generic binding was removed to avoid duplicate handlers and
-// to ensure submenu visibility uses `hidden = true/false` consistently.
-
-function appendLog(line: string) {
-  const out = document.getElementById('cell-scan-output') as HTMLPreElement;
-  if (!out) return;
-  out.textContent = (out.textContent ? out.textContent + '\n' : '') + line;
-  out.scrollTop = out.scrollHeight;
-}
-
-// Show a modal alert overlay for disconnected radio modules
-function showRadioAlert(messages: string[]) {
-  // Remove any existing alert
-  document.getElementById('radio-alert-overlay')?.remove();
-
-  const overlay = document.createElement('div');
-  overlay.id = 'radio-alert-overlay';
-  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:1100;padding:24px';
-
-  const box = document.createElement('div');
-  box.style.cssText = 'max-width:420px;width:100%;background:var(--bg-panel);border-radius:12px;padding:20px;border:1px solid var(--danger);box-shadow:0 8px 40px rgba(220,38,38,0.3)';
-
-  const title = document.createElement('h3');
-  title.style.cssText = 'margin:0 0 12px;color:var(--danger);font-size:16px';
-  title.textContent = 'Radio Connection Warning';
-  box.appendChild(title);
-
-  messages.forEach(msg => {
-    const p = document.createElement('p');
-    p.style.cssText = 'margin:6px 0;color:var(--text);font-size:14px';
-    p.textContent = msg;
-    box.appendChild(p);
-  });
-
-  const hint = document.createElement('p');
-  hint.style.cssText = 'margin:12px 0 0;color:var(--muted);font-size:12px';
-  hint.textContent = 'Check SPI wiring, CS/GDO pins, and ensure modules are powered.';
-  box.appendChild(hint);
-
-  const dismissBtn = document.createElement('button');
-  dismissBtn.className = 'btn';
-  dismissBtn.style.cssText = 'margin-top:16px;width:100%';
-  dismissBtn.textContent = 'Dismiss';
-  dismissBtn.addEventListener('click', () => overlay.remove());
-  box.appendChild(dismissBtn);
-
-  overlay.appendChild(box);
-  // Also dismiss on clicking outside the box
-  overlay.addEventListener('click', (ev) => { if (ev.target === overlay) overlay.remove(); });
-  document.body.appendChild(overlay);
-}
-
-// Display sub-ghz radio test results on the status screen (not a popup).
-// Accepts either a parsed JSON object from BLE notification or a GATT-ack string.
-function showSubghzTestResult(data: any) {
-  const content = document.getElementById('status-content');
-  if (!content) return;
-  content.innerHTML = '';
-
-  const addItem = (label: string, val: string, pass: boolean | null) => {
-    const div = document.createElement('div');
-    div.style.cssText = 'padding:10px 12px;background:var(--bg-panel);border:1px solid rgba(255,255,255,0.08);border-radius:8px;font-size:14px;display:flex;justify-content:space-between;align-items:center';
-    const lbl = document.createElement('span');
-    lbl.textContent = label;
-    lbl.style.color = 'var(--text)';
-    const badge = document.createElement('span');
-    badge.textContent = val;
-    badge.style.cssText = 'font-weight:600;padding:2px 8px;border-radius:4px;font-size:13px';
-    if (pass === true) {
-      badge.style.color = '#22c55e';
-      badge.style.background = 'rgba(34,197,94,0.12)';
-    } else if (pass === false) {
-      badge.style.color = '#ef4444';
-      badge.style.background = 'rgba(239,68,68,0.12)';
-    } else {
-      badge.style.color = 'var(--muted)';
-    }
-    div.appendChild(lbl);
-    div.appendChild(badge);
-    content.appendChild(div);
-  };
-
-  // If data is just the GATT ack string (e.g. "sent:subghz.test@..."), show waiting
-  if (typeof data === 'string' && !data.startsWith('{')) {
-    addItem('Sub-GHz Radio Test', 'Running...', null);
-    addItem('Status', 'Waiting for result from device', null);
-    showView('status-screen');
-    return;
-  }
-
-  // Parse JSON if string
-  let obj = data;
-  if (typeof data === 'string') {
-    try { obj = JSON.parse(data); } catch { addItem('Error', 'Invalid response', false); return; }
-  }
-
-  const isPass = (v: string) => v === 'pass';
-  const overall = obj.overall === 'pass';
-
-  const title = document.createElement('h3');
-  title.style.cssText = 'margin:0 0 12px;font-size:16px;text-align:center';
-  title.style.color = overall ? '#22c55e' : '#ef4444';
-  title.textContent = overall ? 'Radio Test PASSED' : 'Radio Test FAILED';
-  content.appendChild(title);
-
-  if (obj.spi1 !== undefined) addItem('SPI Radio 1', obj.spi1.toUpperCase(), isPass(obj.spi1));
-  if (obj.spi2 !== undefined) addItem('SPI Radio 2', obj.spi2.toUpperCase(), isPass(obj.spi2));
-  if (obj.rssi !== undefined) {
-    const delta = obj.rssi_delta !== undefined ? ` (${obj.rssi_delta} dB)` : '';
-    addItem('RSSI Carrier Sense', obj.rssi.toUpperCase() + delta, isPass(obj.rssi));
-  }
-  if (obj.fsk_slow !== undefined) addItem('2-FSK 9.6 kbaud', obj.fsk_slow.toUpperCase(), isPass(obj.fsk_slow));
-  if (obj.fsk_fast !== undefined) addItem('2-FSK 100 kbaud', obj.fsk_fast.toUpperCase(), isPass(obj.fsk_fast));
-  if (obj.ask_slow !== undefined) addItem('ASK 9.6 kbaud', obj.ask_slow.toUpperCase(), isPass(obj.ask_slow));
-  if (obj.lora !== undefined) addItem('LoRa TX (SX1276)', obj.lora.toUpperCase(), isPass(obj.lora));
-
-  showView('status-screen');
-}
-
-// Display full device status (radios, BLE, uptime) on the status screen
-function showDeviceStatus(data: any) {
-  const content = document.getElementById('status-content');
-  if (!content) return;
-  content.innerHTML = '';
-
-  const addItem = (label: string, val: string, pass: boolean | null) => {
-    const div = document.createElement('div');
-    div.style.cssText = 'padding:10px 12px;background:var(--bg-panel);border:1px solid rgba(255,255,255,0.08);border-radius:8px;font-size:14px;display:flex;justify-content:space-between;align-items:center';
-    const lbl = document.createElement('span');
-    lbl.textContent = label;
-    lbl.style.color = 'var(--text)';
-    const badge = document.createElement('span');
-    badge.textContent = val;
-    badge.style.cssText = 'font-weight:600;padding:2px 8px;border-radius:4px;font-size:13px';
-    if (pass === true) {
-      badge.style.color = '#22c55e';
-      badge.style.background = 'rgba(34,197,94,0.12)';
-    } else if (pass === false) {
-      badge.style.color = '#ef4444';
-      badge.style.background = 'rgba(239,68,68,0.12)';
-    } else {
-      badge.style.color = 'var(--muted)';
-    }
-    div.appendChild(lbl);
-    div.appendChild(badge);
-    content.appendChild(div);
-  };
-
-  // Parse JSON if string
-  let obj = data;
-  if (typeof data === 'string') {
-    try { obj = JSON.parse(data); } catch { addItem('Error', 'Invalid response', false); showView('status-screen'); return; }
-  }
-
-  const title = document.createElement('h3');
-  title.style.cssText = 'margin:0 0 12px;font-size:16px;text-align:center;color:var(--text)';
-  title.textContent = 'Device Status';
-  content.appendChild(title);
-
-  if (obj.radios) {
-    const r = obj.radios;
-    addItem('CC1101 Radio 1', r.cc1101_1 === 'ok' ? 'OK' : 'FAIL', r.cc1101_1 === 'ok');
-    addItem('CC1101 Radio 2', r.cc1101_2 === 'ok' ? 'OK' : 'FAIL', r.cc1101_2 === 'ok');
-    addItem('LoRa (SX1276)', r.lora === 'ok' ? 'OK' : 'Not Connected', r.lora === 'ok' ? true : null);
-    addItem('NFC (PN532)', r.nfc === 'ok' ? 'OK' : 'Not Connected', r.nfc === 'ok' ? true : null);
-    addItem('nRF24', r.nrf24 === 'ok' ? 'OK' : 'Not Connected', r.nrf24 === 'ok' ? true : null);
-    if (r.ir !== undefined) addItem('IR (TX/RX)', r.ir === 'ok' ? 'OK' : 'Not Connected', r.ir === 'ok' ? true : null);
-  }
-
-  if (obj.ble_paired !== undefined) addItem('BLE Paired', obj.ble_paired ? 'Yes' : 'No', obj.ble_paired);
-  if (obj.ble_connected !== undefined) addItem('BLE Connected', obj.ble_connected ? 'Yes' : 'No', obj.ble_connected);
-  if (obj.uptime_sec !== undefined) {
-    const s = obj.uptime_sec;
-    const hrs = Math.floor(s / 3600);
-    const mins = Math.floor((s % 3600) / 60);
-    const secs = s % 60;
-    addItem('Uptime', `${hrs}h ${mins}m ${secs}s`, null);
-  }
-
-  showView('status-screen');
-}
-
-// <-- Main menu wiring -->
-type MenuMapEntry = { view: string; chart?: 'signal' | 'channels' | 'sensor' | 'logs'; autoRun?: boolean };
-const menuToTemplate: Record<string, MenuMapEntry> = {
-  'wifi': { view: 'wifi-menu' },                             // show Wi‑Fi submenu
-  'ble': { view: 'ble-menu' },                               // show BLE submenu
-  'subghz': { view: 'sub-ghz-menu' },    // open Sub‑GHz submenu (do not auto-run scanner)
-  'subghz-test': { view: 'status-screen' },
-  'device-status': { view: 'status-screen' },
-  'nrf-disruptor': { view: 'chart-screen', chart: 'signal' },  // disruptor → signal plot
-  'nrf-scanner': { view: 'chart-screen', chart: 'channels' },
-  'nfc': { view: 'chart-screen', chart: 'logs' },
-  'cell-scan': { view: 'chart-screen', chart: 'logs' },     // moved Cell Scan into main menu
-  'infrared': { view: 'chart-screen', chart: 'logs' },
-  'gpio': { view: 'chart-screen', chart: 'logs' },
-  'apps': { view: 'chart-screen', chart: 'logs' },
-  'bad-usb': { view: 'chart-screen', chart: 'logs' },
-  'remotes': { view: 'chart-screen', chart: 'logs' },
-  'oscilloscope': { view: 'sensor-panel', chart: 'sensor' },
-  'wifi-scan': { view: 'chart-screen', chart: 'logs' },
-  'wifi-channel-scan': { view: 'chart-screen', chart: 'channels', autoRun: false },
-  'sd': { view: 'chart-screen', chart: 'logs' },
-  'settings': { view: 'settings-menu' },
-  'about': { view: 'chart-screen', chart: 'logs' }
-};
-
-// Add explicit mappings for sub‑GHz submenu actions (so the UI can route
-// and the Rust `run_action` plumbing will be used when desired).
-Object.assign(menuToTemplate, {
-  'sub-ghz-scanner': { view: 'chart-screen', chart: 'channels', autoRun: false },
-  'sub-ghz-playback': { view: 'chart-screen', chart: 'logs' },
-  'sub-ghz-recorder': { view: 'chart-screen', chart: 'logs' },
-  'sub-ghz-packet-sender': { view: 'chart-screen', chart: 'logs' },
-  'sub-ghz-algorithms': { view: 'sub-ghz-algorithms' },
-  'sub-ghz-disruptor': { view: 'sub-ghz-disruptor' },
-  'sub-ghz-smart-disruptor': { view: 'sub-ghz-smart-disruptor' }
-});
-
-
-// submenu items mapping → reuse chart/log templates
-Object.assign(menuToTemplate, {
-  'ble-scanner': { view: 'chart-screen', chart: 'logs' },
-  'ble-packet-sender': { view: 'chart-screen', chart: 'logs' },
-  'ble-spoof': { view: 'chart-screen', chart: 'logs' },
-  'wifi-scanner': { view: 'chart-screen', chart: 'logs' },
-  'wifi-deauth': { view: 'chart-screen', chart: 'logs' },
-  'wifi-spoofer': { view: 'chart-screen', chart: 'logs' },
-  'wifi-packet-sender': { view: 'chart-screen', chart: 'logs' },
-  'wifi-restful': { view: 'chart-screen', chart: 'logs' },
-  'wifi-wireshark': { view: 'wifi-wireshark' },
-  'wifi-https-cracker': { view: 'wifi-https-cracker' },
-  'wifi-wpa-cracker': { view: 'wifi-wpa-cracker' }
-});
-
-const WIFI_CHANNELS: Record<string, number> = {
-  // 2.4 GHz
-  "1": 2412, "2": 2417, "3": 2422, "4": 2427, "5": 2432, "6": 2437, "7": 2442,
-  "8": 2447, "9": 2452, "10": 2457, "11": 2462, "12": 2467, "13": 2472, "14": 2484,
-  // 5 GHz
-  "36": 5180, "40": 5200, "44": 5220, "48": 5240, "52": 5260, "56": 5280, "60": 5300,
-  "64": 5320, "100": 5500, "104": 5520, "108": 5540, "112": 5560, "116": 5580, "120": 5600,
-  "124": 5620, "128": 5640, "132": 5660, "136": 5680, "140": 5700, "144": 5720, "149": 5745,
-  "153": 5765, "157": 5785, "161": 5805, "165": 5825
-};
-// Reverse map: freq to channel
-const WIFI_FREQUENCIES: Record<string, number> = Object.entries(WIFI_CHANNELS).reduce((acc, [c, f]) => { acc[f.toString()] = parseInt(c); return acc; }, {} as Record<string, number>);
-
-function getChannelFromFreq(mhz: number): number | null {
-  if (WIFI_FREQUENCIES[mhz.toString()]) return WIFI_FREQUENCIES[mhz.toString()];
-  // fallback logic
-  if (mhz >= 2412 && mhz <= 2484) return Math.min(14, Math.max(1, Math.round((mhz - 2407) / 5)));
-  if (mhz >= 5170 && mhz <= 5835) return Math.round((mhz - 5000) / 5);
-  return null;
-}
-
-// <-- Charts -->
-let sensorChart: Chart | null = null;
-let signalChart: Chart | null = null;
-let channelsChart: Chart | null = null;
-const MAX_DATA_POINTS = 60;
-
-// Channel/frequency range vars (can be set at runtime)
-let channelsXMin: number | null = null;
-let channelsXMax: number | null = null;
-
-function setChartRange(kind: 'channels' | 'signal', min: number | null, max: number | null) {
-  if (kind === 'channels' && channelsChart) {
-    channelsXMin = min; channelsXMax = max;
-    const xScale: any = channelsChart.options!.scales!['x'] as any;
-    if (min !== null) xScale.min = min;
-    else delete xScale.min;
-    if (max !== null) xScale.max = max;
-    else delete xScale.max;
-    // Adjust tick step: for frequency ranges >20, use 5 MHz steps
-    const range = (max ?? 0) - (min ?? 0);
-    xScale.ticks.stepSize = range > 20 ? 5 : 1;
-    // Adjust bar width for dense frequency sweeps — apply to all datasets
-    for (const ds of channelsChart.data.datasets as any[]) {
-      if (!ds) continue;
-      if (range > 50) {
-        ds.barPercentage = 0.4;
-        ds.barThickness = 3;
-        ds.maxBarThickness = 4;
-      } else if (range > 20) {
-        ds.barPercentage = 0.4;
-        ds.barThickness = 5;
-        ds.maxBarThickness = 6;
-      } else {
-        // WiFi channels or narrow ranges — fat bars, auto-sized
-        ds.barPercentage = 0.9;
-        ds.barThickness = 18;
-        ds.maxBarThickness = 24;
-        ds.categoryPercentage = 1.0;
-      }
-    }
-    channelsChart.update();
-  }
-}
-
-function cssVar(name: string, fallback: string) {
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name);
-  return v ? v.trim() : fallback;
-}
-
-function createSignalChart() {
-  const c = document.getElementById('signalChart') as HTMLCanvasElement | null;
-  if (!c) return null;
-  try {
-    const start = performance.now();
-    // Create a single, empty line dataset for stability (no initial bars/spikes)
-    // Animation is disabled to avoid intermittent crashes on some devices.
-    // @ts-ignore global Chart
-    // Let Chart.js responsive mode size the canvas to its container
-    const chart = new Chart(c.getContext('2d') as CanvasRenderingContext2D, {
-      type: 'line',
-      data: {
-        datasets: [
-          {
-            label: 'Signal',
-            data: [],
-            borderColor: cssVar('--accent', '#0ea5e9'),
-            backgroundColor: 'rgba(14,165,233,0.06)',
-            fill: true,
-            pointRadius: 0,
-            tension: 0.2
-          }
-        ]
-      },
-      options: {
-        animation: false,
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'nearest', intersect: false },
-        scales: {
-          x: { display: true, title: { display: true, text: 'Time' } },
-          y: { display: true, title: { display: true, text: 'Amplitude' } }
-        },
-        plugins: { legend: { display: false } }
-      }
-    });
-    info(`createSignalChart: OK (${Math.round(performance.now() - start)}ms)`);
-    try { attachZoomHandlers(c.parentElement as HTMLElement | null); } catch {}
-    return chart;
-  } catch (err) {
-    error(`createSignalChart: error=${String(err)}`);
-    appendLog(`signalChart error: ${String(err)}`);
-    return null;
-  }
-}
-
-function createChannelsChart() {
-  const c = document.getElementById('channelsChart') as HTMLCanvasElement | null;
-  if (!c) return null;
-  try {
-    const start = performance.now();
-    // Use a horizontal bar chart where Y is Channel and X is RSSI (represented as strength 0-100%)
-    // Since Chart.js handles categories on the index axis, if indexAxis='y', Y is categorical.
-    // However, we want numeric Y (channel).
-    // Let's stick to vertical bars (Standard Bar Chart) with X as Channel.
-    // But user asked for "annotation of which wifi ssid is on the side". Side usually means Y axis if vertical?
-    // Or maybe horizontal bars?
-    // Let's implement a Vertical Bar Chart grouped by Channel.
-    // X Axis: Channel (Category)
-    // Y Axis: Signal Strength (RSSI).
-    // Tooltip: SSID.
-    
-    // To support multiple SSIDs per channel without clutter, we can use a "bubble" chart?
-    // Or just a bar chart where we only keep the strongest per channel?
-    // The user said "group based on channels" and "annotation... on the side".
-    // A horizontal bar chart listing SSIDs on Y axis and RSSI on X axis, grouped by color?
-    // No, "line graph for channels... should be bar graph".
-    // I will use a Bar chart with data points {x: channel, y: strength, ssid: string}.
-
-    // @ts-ignore global Chart
-    // Let Chart.js responsive mode size the canvas to its container
-    const chart = new Chart(c.getContext('2d') as CanvasRenderingContext2D, {
-      type: 'bar',
-      data: {
-        datasets: [
-          {
-            label: 'Radio 1 (CC1101_1)',
-            data: [], // module 0: CC1101_1 — purple bars
-            backgroundColor: [] as any[],
-            borderWidth: 0,
-            barThickness: 18,
-            maxBarThickness: 24,
-            barPercentage: 0.8,
-            categoryPercentage: 1.0
-          },
-          {
-            label: 'Radio 2 (CC1101_2)',
-            data: [], // module 1: CC1101_2 — red bars
-            backgroundColor: [] as any[],
-            borderWidth: 0,
-            barThickness: 18,
-            maxBarThickness: 24,
-            barPercentage: 0.8,
-            categoryPercentage: 1.0
-          }
-        ]
-      },
-      options: {
-        animation: false,
-        responsive: true,
-        maintainAspectRatio: false,
-        indexAxis: 'x', // Vertical bars
-        scales: {
-          x: { 
-            type: 'linear', 
-            display: true, 
-            title: { display: true, text: 'Channel' },
-            offset: true,
-            min: channelsXMin ?? undefined, 
-            max: channelsXMax ?? undefined, 
-            ticks: { stepSize: 1 } 
-          },
-          y: { 
-            display: true, 
-            title: { display: true, text: 'Signal Strength (RSSI dBm)' },
-            // We map RSSI (-100..0) to 0..100 so bars grow upward.  Axis ticks
-            // show the original negative values via callback.
-            min: 0,
-            max: 100,
-            ticks: {
-              stepSize: 20,
-              callback: (val: any) => {
-                // val runs 0..100; convert back to dBm
-                const dbm = (val as number) - 100;
-                return dbm.toString();
-              }
-            }
-          }
-        },
-        plugins: {
-          legend: {
-            display: true,
-            labels: { color: '#d6daf5', font: { size: 11 } }
-          },
-          tooltip: {
-            callbacks: {
-              label: (ctx: any) => {
-                const raw = ctx.raw as any;
-                const rssi = (typeof raw.y === 'number') ? (raw.y - 100) : raw.y;
-                if (currentAction?.startsWith('sub-ghz')) {
-                  return [
-                    `Modulation: ${raw.modulation || 'Unknown'}`,
-                    `Freq: ${raw.x} MHz`,
-                    `Data Len: ${raw.dataLen ?? 0}`,
-                    `RSSI: ${rssi} dBm`
-                  ];
-                }
-                const label = raw.ssid || 'Unknown';
-                const xLabel = `Ch ${raw.x}`;
-                return `${label} @ ${xLabel}: ${rssi} dBm`;
-              }
-            }
-          }
-        }
-      }
-    });
-
-    info(`createChannelsChart: OK (${Math.round(performance.now() - start)}ms)`);
-    try { attachZoomHandlers(c.parentElement as HTMLElement | null); } catch {}
-    return chart;
-  } catch (err) {
-    error(`createChannelsChart: error=${String(err)}`);
-    appendLog(`channelsChart error: ${String(err)}`);
-    return null;
-  }
-}
-
-// Lightweight per-container zoom/scroll support for canvases. Zoom is
-// applied as a CSS scale on the canvas while the container remains scrollable.
-function attachZoomHandlers(container: HTMLElement | null) {
-  if (!container) return;
-  container.classList.add('zoomable-container');
-  const canvas = container.querySelector('canvas') as HTMLCanvasElement | null;
-  if (!canvas) return;
-  let scale = 1;
-  const min = 0.6;
-  const max = 3;
-  container.style.overflow = 'auto';
-  container.style.touchAction = 'pan-x pan-y';
-  canvas.style.transformOrigin = 'center center';
-  canvas.style.transition = 'transform 80ms linear';
-  container.addEventListener('wheel', (ev) => {
-    // require ctrl/meta to zoom so normal scroll still pans
-    if (!ev.ctrlKey && !ev.metaKey) return;
-    ev.preventDefault();
-    const delta = ev.deltaY > 0 ? -0.08 : 0.08;
-    scale = Math.min(max, Math.max(min, scale + delta));
-    canvas.style.transform = `scale(${scale})`;
-  }, { passive: false });
-}
-
-// Reconfigure the channels chart axes depending on whether we're showing
-// Sub-GHz frequency data or Wi-Fi channel data.
-function configureChannelsChartForAction(action: string | null) {
-  if (!channelsChart) return;
-  const xScale = (channelsChart as any).options.scales.x;
-  const isSubGhz = action?.startsWith('sub-ghz');
-  if (isSubGhz) {
-    xScale.title.text = 'Frequency (MHz)';
-    xScale.ticks.stepSize = 1;
-    // Show legend only in sub-ghz mode so users can distinguish CC1101_1 vs CC1101_2
-    (channelsChart as any).options.plugins.legend.display = true;
-  } else {
-    // WiFi/BLE channel mode — fat bars, no legend
-    xScale.title.text = 'Channel';
-    xScale.ticks.stepSize = 1;
-    (channelsChart as any).options.plugins.legend.display = false;
-    for (const ds of channelsChart.data.datasets as any[]) {
-      if (!ds) continue;
-      ds.barPercentage = 0.9;
-      ds.barThickness = 18;
-      ds.maxBarThickness = 24;
-      ds.categoryPercentage = 1.0;
-    }
-  }
-}
-
-function refreshVisibleChart(kind: 'signal' | 'channels' | 'sensor') {
-  const run = () => {
-    try {
-      if (kind === 'signal' && signalChart) {
-        signalChart.resize();
-        signalChart.update('none');
-      }
-      if (kind === 'channels' && channelsChart) {
-        channelsChart.resize();
-        channelsChart.update('none');
-      }
-      if (kind === 'sensor' && sensorChart) {
-        sensorChart.resize();
-        sensorChart.update('none');
-      }
-    } catch (err) {
-      error(`refreshVisibleChart(${kind}) failed: ${String(err)}`);
-    }
-  };
-
-  requestAnimationFrame(() => {
-    requestAnimationFrame(run);
-  });
-}
-
-function showChart(kind: string) {
-  const signalPanel = document.getElementById('signal-panel');
-  const channelsPanel = document.getElementById('channels-panel');
-  const snifferDetailPanel = document.getElementById('sniffer-detail-panel');
-  const showSnifferDetail = currentAction === 'sub-ghz-recorder';
-  
-  // Reconfigure axes for the active action
-  if (kind === 'channels') configureChannelsChartForAction(currentAction);
-
-  const isSniffer = currentAction === 'sub-ghz-recorder';
-  const isPlayback = currentAction === 'sub-ghz-playback';
-
-  // Middle panel: packet log table — only visible in sniffer mode
-  const midPanel = document.getElementById('sniffer-mid-panel') as HTMLElement | null;
-  if (midPanel) midPanel.style.display = isSniffer ? 'flex' : 'none';
-
-  // Hide log panel for channel scan to maximize space
-  const logPanel = document.querySelector('.log-panel') as HTMLElement | null;
-  if (logPanel) {
-    const hideLog = (currentAction === 'wifi-channel-scan' || (currentAction?.startsWith('sub-ghz') && !isSniffer && !isPlayback) || kind === 'channels');
-    logPanel.style.display = hideLog ? 'none' : '';
-    const mainPanel = document.querySelector('.chart-main') as HTMLElement | null;
-    if (mainPanel) {
-      mainPanel.style.flex = hideLog ? '1 1 100%' : '2';
-    }
-    // show recorder controls only when recorder action
-    const recControls = document.getElementById('recorder-controls');
-    if (recControls) recControls.style.display = isSniffer ? 'flex' : 'none';
-    // show playback controls only when playback action
-    const playbackControls = document.getElementById('playback-controls');
-    if (playbackControls) playbackControls.style.display = isPlayback ? 'flex' : 'none';
-    const cellOutput = document.getElementById('cell-scan-output');
-    if (cellOutput) cellOutput.style.display = (isSniffer || isPlayback) ? 'none' : '';
-  }
-
-  if (signalPanel) {
-    const show = !showSnifferDetail && kind === 'signal';
-    signalPanel.classList.toggle('hidden', !show);
-    (signalPanel as HTMLElement).hidden = !show;
-  }
-  if (channelsPanel) {
-    const show = !showSnifferDetail && kind === 'channels';
-    channelsPanel.classList.toggle('hidden', !show);
-    (channelsPanel as HTMLElement).hidden = !show;
-  }
-  if (snifferDetailPanel) {
-    snifferDetailPanel.classList.toggle('hidden', !showSnifferDetail);
-    (snifferDetailPanel as HTMLElement).hidden = !showSnifferDetail;
-  }
-  (document.getElementById('sensorChart') as HTMLCanvasElement | null)?.parentElement?.classList.toggle('hidden', kind !== 'sensor');
-  try {
-    if (kind === 'signal' && signalChart) signalChart.update();
-  } catch (err) { error('showChart(signal) update failed: ' + String(err)); appendLog('Chart error: '+String(err)); }
-  try {
-    if (kind === 'channels' && channelsChart) channelsChart.update();
-  } catch (err) { error('showChart(channels) update failed: ' + String(err)); appendLog('Chart error: '+String(err)); }
-  try {
-    if (kind === 'sensor' && sensorChart) sensorChart.update();
-  } catch (err) { error('showChart(sensor) update failed: ' + String(err)); appendLog('Chart error: '+String(err)); }
-
-  if (kind === 'signal' || kind === 'channels' || kind === 'sensor') {
-    refreshVisibleChart(kind);
-  }
-  if (currentAction === 'sub-ghz-recorder') {
-    void refreshRecorderDisplay();
-  }
-  if (currentAction === 'sub-ghz-playback') {
-    updatePlaybackDisplay();
-  }
-}
-
-// <-- playing / recording state -->
-let isPlaying = false;
-let isRecording = false;
-let currentView = 'main-menu';
-let currentAction: string | null = null; // track last action (used by Play button)
-let pendingRadioCheck = false; // set when entering sub-ghz submenu to show radio popup
-const recordedEvents: any[] = [];
-let simUpdateId: number | null = null;
-
-// recorder-specific data
-type SnifferViewMode = 'hex' | 'binary' | 'text';
-let snifferViewMode: SnifferViewMode = 'hex';
-
-type SnifferSessionPacketInput = {
-  timestamp_ms: number;
+interface SnifferPkt {
+  ts: number;
   freq: number;
-  mod_name: string;
+  mod: string;
   rssi: number;
   len: number;
   data: string;
   module: number;
+  timings?: number[];
+  net?: string;
+  snr?: number;
+}
+const snifferPackets: SnifferPkt[] = [];
+let selectedPktIdx = -1;
+let inspectorMode: 'hex' | 'bin' | 'txt' = 'hex';
+let lastNfcDump: any = null;
+const waterfallRows: number[][] = [];
+
+interface WifiCapFrame {
+  t: number;
+  src: string;
+  dst: string;
+  proto: string;
+  sub: number;
+  len: number;
+  rssi: number;
+  ch: number;
+  hex?: string;
+  info?: string;
+}
+const wifiCapFrames: WifiCapFrame[] = [];
+let selectedWcapIdx = -1;
+
+interface GovMatch {
+  cat: string; // police | fire | ems | flock | gov
+  why: string; // which field matched, e.g. "SSID regex"
+}
+interface BleDiscoveredItem {
+  name: string;
+  addr: string;
+  rssi: number;
+  manuf: string;
+  svc: string;
+  raw: string;
+  gov?: GovMatch;
+}
+let bleDiscoveredCache: BleDiscoveredItem[] = [];
+
+const GOV_CAT_LABEL: Record<string, string> = {
+  police: 'POLICE', fire: 'FIRE', ems: 'EMS', flock: 'FLOCK ALPR', gov: 'GOV',
 };
 
-type SnifferSessionRecord = SnifferSessionPacketInput & {
-  id: number;
-};
-
-type SnifferSessionPage = {
-  rows: SnifferSessionRecord[];
-  total_count: number;
-  filtered_count: number;
-  offset: number;
-  limit: number;
-  storage_bytes: number;
-};
-
-type SnifferSessionStats = {
-  total_count: number;
-  storage_bytes: number;
-};
-
-const RECORDER_PAGE_SIZE = 100;
-const RECORDER_SAVE_PAGE_SIZE = 250;
-const RECORDER_CACHE_PAGE_LIMIT = 12;
-const RECORDER_ROW_HEIGHT = 28;
-const RECORDER_OVERSCAN_ROWS = 30;
-const RECORDER_TEMP_WARN_BYTES = 25 * 1024 * 1024;
-
-let selectedRecorderId: number | null = null;
-let selectedRecorderRecord: SnifferSessionRecord | null = null;
-let recorderPageCache = new Map<number, SnifferSessionRecord[]>();
-let recorderPageUseOrder: number[] = [];
-let recorderPagesInFlight = new Set<string>();
-let recorderTotalCount = 0;
-let recorderFilteredCount = 0;
-let recorderStorageBytes = 0;
-let recorderLastThreshold = Number.NaN;
-let recorderHideEmptyPackets = true;
-let recorderLastHideEmpty = true;
-let recorderQueryGeneration = 0;
-let recorderPendingEntries: SnifferSessionPacketInput[] = [];
-let recorderFlushTimer: number | null = null;
-let recorderFlushPromise: Promise<void> | null = null;
-let recorderViewportRefreshQueued = false;
-
-// ── Sniffer Signal Database (localStorage) ──
-const SNIFFER_DB_KEY = 'sharkos_sniffer_db';
-const SNIFFER_DB_MAX_BYTES = 50 * 1024 * 1024; // 50 MB warning threshold
-const SNIFFER_DB_CRITICAL_BYTES = 100 * 1024 * 1024; // 100 MB hard limit
-
-function snifferDbLoad(): any[] {
-  try {
-    const raw = localStorage.getItem(SNIFFER_DB_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch { return []; }
+function govBadge(gov?: GovMatch): HTMLSpanElement | null {
+  if (!gov) return null;
+  const b = document.createElement('span');
+  b.className = `badge gov gov-${gov.cat}`;
+  b.textContent = GOV_CAT_LABEL[gov.cat] || gov.cat.toUpperCase();
+  b.title = `Matched by ${gov.why}`;
+  return b;
 }
-function snifferDbSave(db: any[]) {
-  localStorage.setItem(SNIFFER_DB_KEY, JSON.stringify(db));
-}
-function snifferDbAdd(entry: any) {
-  const db = snifferDbLoad();
-  db.push(entry);
-  snifferDbSave(db);
-  return db.length;
-}
-function snifferDbClear() {
-  localStorage.removeItem(SNIFFER_DB_KEY);
-}
-function snifferDbSizeBytes(): number {
-  const raw = localStorage.getItem(SNIFFER_DB_KEY);
-  return raw ? raw.length * 2 : 0; // UTF-16 chars ≈ 2 bytes each
-}
-function checkSnifferDbSize() {
-  const bytes = snifferDbSizeBytes();
-  const warnEl = document.getElementById('recorder-size-warn');
-  if (bytes >= SNIFFER_DB_CRITICAL_BYTES) {
-    if (warnEl) { warnEl.style.display = ''; warnEl.textContent = '⚠ Storage critical! (' + (bytes / 1024 / 1024).toFixed(1) + ' MB)'; }
-    // Show a popup alert
-    alert('⚠ Sniffer database is very large (' + (bytes / 1024 / 1024).toFixed(1) + ' MB). Consider exporting and clearing to avoid performance issues.');
-  } else if (bytes >= SNIFFER_DB_MAX_BYTES) {
-    if (warnEl) { warnEl.style.display = ''; warnEl.textContent = '⚠ Storage large (' + (bytes / 1024 / 1024).toFixed(1) + ' MB)'; }
-  } else {
-    if (warnEl) warnEl.style.display = 'none';
-  }
-}
-// Disruptor state tracking
-let disruptorRadio1Active = false;
-let disruptorRadio2Active = false;
-let disruptorPower1 = 0; // 0=LOW, 1=MID, 2=MAX
-let disruptorPower2 = 0;
-// Smart disruptor state
-let smartDisruptorActive = false;
-let smartDisruptorPower1 = 0;
-let smartDisruptorChart: any = null;
+let bleRecording = false;
+let bleRssiThreshold = -75;
+let blePendingAddItem: BleDiscoveredItem | null = null;
+let bleSliderDebounce: number | null = null;
 
-function updateDisruptorBubbles() {
-  const b1 = document.getElementById('disruptor-bubble-1');
-  const b2 = document.getElementById('disruptor-bubble-2');
-  const range1 = (document.getElementById('disruptorFreqRange1') as HTMLSelectElement | null)?.value || '387-464';
-  const mod1 = (document.getElementById('disruptorModSelect1') as HTMLSelectElement | null)?.value || '?';
-  const range2 = (document.getElementById('disruptorFreqRange2') as HTMLSelectElement | null)?.value || '387-464';
-  const mod2 = (document.getElementById('disruptorModSelect2') as HTMLSelectElement | null)?.value || '?';
-  const label1 = range1 === 'custom' ? `${(document.getElementById('disruptorStartFreq1') as HTMLInputElement)?.value || '?'}-${(document.getElementById('disruptorStopFreq1') as HTMLInputElement)?.value || '?'}` : range1;
-  const label2 = range2 === 'custom' ? `${(document.getElementById('disruptorStartFreq2') as HTMLInputElement)?.value || '?'}-${(document.getElementById('disruptorStopFreq2') as HTMLInputElement)?.value || '?'}` : range2;
-  if (b1) {
-    b1.className = 'disruptor-bubble ' + (disruptorRadio1Active ? 'active' : 'inactive');
-    b1.textContent = disruptorRadio1Active
-      ? `Radio 1 disrupting ${label1} MHz (${mod1})`
-      : `Radio 1 idle – ${label1} MHz (${mod1})`;
-  }
-  if (b2) {
-    b2.className = 'disruptor-bubble ' + (disruptorRadio2Active ? 'active' : 'inactive');
-    b2.textContent = disruptorRadio2Active
-      ? `Radio 2 disrupting ${label2} MHz (${mod2})`
-      : `Radio 2 idle – ${label2} MHz (${mod2})`;
-  }
+interface BleRemoteButton {
+  id: string;
+  label: string;
+  raw_hex: string;
+  manufacturer: string;
+  service_uuid: string;
+  name: string;
+  mac: string;
+  spoof_mac: boolean;
+  goes?: number;
+  duration_ms?: number;
+}
+interface BleRemoteProfile {
+  profile: string;
+  buttons: BleRemoteButton[];
 }
 
-function updateSmartDisruptorBubble() {
-  const b1 = document.getElementById('smart-disruptor-bubble-1');
-  if (b1) {
-    b1.className = 'disruptor-bubble ' + (smartDisruptorActive ? 'active' : 'inactive');
-    b1.textContent = smartDisruptorActive ? 'Running' : 'Idle';
-  }
+interface QuickProfile {
+  id: string;
+  kind: 'ble' | 'subghz' | 'ir' | 'wifi' | 'wave';
+  title: string;
+  subtitle: string;
+  action: string;
+  params: Record<string, unknown>;
 }
 
-function downloadCsv(filename: string, text: string) {
-  const blob = new Blob([text], { type: 'text/csv' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-function csvEscape(value: unknown): string {
-  const str = String(value ?? '');
-  return `"${str.replace(/"/g, '""')}"`;
-}
-
-function buildRecorderCsv(rows: any[]): string {
-  const lines = ['time,frequency_mhz,modulation,rssi,data_length,raw_data_hex'];
-  rows.forEach(rec => {
-    const timestamp = new Date(rec.timestamp_ms || rec.timestamp || Date.now()).toISOString();
-    const freq = rec.freq || rec.frequency_mhz || '';
-    const mod = rec.mod || rec.modulation || '';
-    const rssi = rec.rssi ?? '';
-    const len = rec.len ?? '';
-    const data = rec.data || rec.payload || '';
-    lines.push([
-      csvEscape(timestamp),
-      csvEscape(freq),
-      csvEscape(mod),
-      csvEscape(rssi),
-      csvEscape(len),
-      csvEscape(data)
-    ].join(','));
-  });
-  return lines.join('\n');
-}
-
-async function saveTextAsCsv(text: string, defaultName: string) {
-  const filePath = await save({
-    defaultPath: defaultName,
-    filters: [{ name: 'CSV', extensions: ['csv'] }]
-  });
-  if (!filePath) return false;
-  await writeTextFile(filePath, text);
-  appendLog(`[sniffer] Saved CSV to ${filePath}`);
-  return true;
-}
-
-function getRecorderTimestamp(rec: any): number {
-  return rec.timestamp_ms || rec.timestamp || Date.now();
-}
-
-function getRecorderPayload(rec: any): string {
-  return String(rec.data || rec.payload || '');
-}
-
-function parseHexPayload(raw: string): Uint8Array | null {
-  const normalized = raw.replace(/0x/gi, '').replace(/[^0-9a-f]/gi, '');
-  if (!normalized || normalized.length % 2 !== 0) return null;
-  const bytes = new Uint8Array(normalized.length / 2);
-  for (let i = 0; i < normalized.length; i += 2) {
-    bytes[i / 2] = parseInt(normalized.slice(i, i + 2), 16);
-  }
-  return bytes;
-}
-
-function formatHexPayload(raw: string): string {
-  const normalized = raw.replace(/0x/gi, '').replace(/[^0-9a-f]/gi, '').toUpperCase();
-  if (!normalized) return '(empty payload)';
-  const bytes = normalized.match(/.{1,2}/g) || [];
-  const lines: string[] = [];
-  for (let i = 0; i < bytes.length; i += 16) {
-    lines.push(bytes.slice(i, i + 16).join(' '));
-  }
-  return lines.join('\n');
-}
-
-function formatBinaryPayload(raw: string): string {
-  const bytes = parseHexPayload(raw);
-  if (!bytes) return 'Binary view unavailable: payload is not valid hex.';
-  const lines: string[] = [];
-  for (let i = 0; i < bytes.length; i += 6) {
-    lines.push(Array.from(bytes.slice(i, i + 6)).map(b => b.toString(2).padStart(8, '0')).join(' '));
-  }
-  return lines.join('\n');
-}
-
-function formatTextPayload(raw: string): string {
-  const bytes = parseHexPayload(raw);
-  if (!bytes) return raw || '(empty payload)';
-  const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-  return decoded.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ');
-}
-
-function formatSnifferPayload(raw: string, mode: SnifferViewMode): string {
-  switch (mode) {
-    case 'binary':
-      return formatBinaryPayload(raw);
-    case 'text':
-      return formatTextPayload(raw);
-    case 'hex':
-    default:
-      return formatHexPayload(raw);
-  }
-}
-
-function normalizeRecorderThreshold(value: string | number | null | undefined): number {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return -200;
-    const normalized = Math.trunc(value);
-    return normalized > 0 ? -normalized : normalized;
-  }
-
-  const raw = String(value ?? '').trim();
-  if (!raw || raw === '-') return -200;
-
-  const parsed = parseInt(raw, 10);
-  if (Number.isNaN(parsed)) return -200;
-  return parsed > 0 ? -parsed : parsed;
-}
-
-function getRecorderThreshold(): number {
-  const threshEl = document.getElementById('recorder-thresh') as HTMLInputElement | null;
-  return normalizeRecorderThreshold(threshEl?.value);
-}
-
-function syncRecorderThresholdInput() {
-  const threshEl = document.getElementById('recorder-thresh') as HTMLInputElement | null;
-  if (!threshEl) return;
-  const raw = threshEl.value.trim();
-  if (!raw || raw === '-') return;
-  threshEl.value = String(getRecorderThreshold());
-}
-
-function getRecorderScrollContainer(): HTMLElement | null {
-  return document.getElementById('recorder-table-scroll') as HTMLElement | null;
-}
-
-function touchRecorderPage(pageIndex: number) {
-  recorderPageUseOrder = recorderPageUseOrder.filter(value => value !== pageIndex);
-  recorderPageUseOrder.push(pageIndex);
-  while (recorderPageUseOrder.length > RECORDER_CACHE_PAGE_LIMIT) {
-    const evicted = recorderPageUseOrder.shift();
-    if (evicted !== undefined) {
-      recorderPageCache.delete(evicted);
-    }
-  }
-}
-
-function clearRecorderPageCache() {
-  recorderPageCache = new Map<number, SnifferSessionRecord[]>();
-  recorderPageUseOrder = [];
-  recorderPagesInFlight.clear();
-}
-
-function updateRecorderCountLabel() {
-  const countEl = document.getElementById('recorder-count');
-  if (countEl) {
-    countEl.textContent = `${recorderFilteredCount} shown / ${recorderTotalCount} total`;
-  }
-  const warnEl = document.getElementById('recorder-size-warn');
-  if (!warnEl) return;
-  if (recorderStorageBytes >= RECORDER_TEMP_WARN_BYTES) {
-    warnEl.style.display = '';
-    warnEl.textContent = `Temp store ${(recorderStorageBytes / 1024 / 1024).toFixed(1)} MB`;
-  } else {
-    warnEl.style.display = 'none';
-  }
-}
-
-function getRecorderRowAt(index: number): SnifferSessionRecord | null {
-  if (index < 0) return null;
-  const pageIndex = Math.floor(index / RECORDER_PAGE_SIZE);
-  const page = recorderPageCache.get(pageIndex);
-  if (!page) return null;
-  return page[index - (pageIndex * RECORDER_PAGE_SIZE)] || null;
-}
-
-function createRecorderSpacerRow(height: number): HTMLTableRowElement {
-  const tr = document.createElement('tr');
-  const td = document.createElement('td');
-  td.colSpan = 7;
-  td.style.height = `${Math.max(0, Math.round(height))}px`;
-  td.style.padding = '0';
-  td.style.border = '0';
-  tr.appendChild(td);
-  return tr;
-}
-
-function renderRecorderViewport() {
-  const tbody = document.querySelector('#recorder-table tbody') as HTMLElement | null;
-  const container = getRecorderScrollContainer();
-  if (!tbody || !container) return;
-
-  const savedScrollTop = container.scrollTop;
-  tbody.innerHTML = '';
-  updateRecorderCountLabel();
-
-  if (recorderFilteredCount === 0) {
-    const emptyRow = document.createElement('tr');
-    const emptyCell = document.createElement('td');
-    emptyCell.colSpan = 7;
-    emptyCell.style.padding = '12px';
-    emptyCell.style.color = 'var(--muted)';
-    const minRssi = getRecorderThreshold();
-    emptyCell.textContent = recorderTotalCount === 0
-      ? 'No packets captured yet.'
-      : `No packets match the current RSSI filter (RSSI >= ${minRssi} dBm). Lower the threshold to show weaker packets.`;
-    emptyRow.appendChild(emptyCell);
-    tbody.appendChild(emptyRow);
-    return;
-  }
-
-  const viewportHeight = Math.max(container.clientHeight, RECORDER_ROW_HEIGHT * 8);
-  const startIndex = Math.max(0, Math.floor(container.scrollTop / RECORDER_ROW_HEIGHT) - RECORDER_OVERSCAN_ROWS);
-  const endIndex = Math.min(
-    recorderFilteredCount,
-    Math.ceil((container.scrollTop + viewportHeight) / RECORDER_ROW_HEIGHT) + RECORDER_OVERSCAN_ROWS,
-  );
-
-  if (startIndex > 0) {
-    tbody.appendChild(createRecorderSpacerRow(startIndex * RECORDER_ROW_HEIGHT));
-  }
-
-  for (let index = startIndex; index < endIndex; index++) {
-    const rec = getRecorderRowAt(index);
-    const tr = document.createElement('tr');
-    tr.style.height = `${RECORDER_ROW_HEIGHT}px`;
-
-    if (!rec) {
-      const loadingCell = document.createElement('td');
-      loadingCell.colSpan = 7;
-      loadingCell.style.padding = '6px 8px';
-      loadingCell.style.color = 'var(--muted)';
-      loadingCell.textContent = 'Loading...';
-      tr.appendChild(loadingCell);
-      tbody.appendChild(tr);
-      continue;
-    }
-
-    const payload = getRecorderPayload(rec);
-    const timestamp = new Date(getRecorderTimestamp(rec)).toLocaleTimeString();
-    const dataShort = payload.length > 24 ? `${payload.substring(0, 24)}…` : payload;
-    tr.dataset.snifferRowId = String(rec.id);
-    tr.classList.toggle('selected', selectedRecorderId === rec.id);
-
-    [
-      timestamp,
-      String(rec.freq || ''),
-      String(rec.mod_name || ''),
-      String(rec.rssi ?? ''),
-      String(rec.len ?? ''),
-      dataShort,
-    ].forEach((value, cellIndex) => {
-      const td = document.createElement('td');
-      td.textContent = value;
-      if (cellIndex === 5) {
-        td.title = payload;
-        td.style.fontFamily = 'monospace';
-        td.style.fontSize = '10px';
-        td.style.maxWidth = '120px';
-        td.style.overflow = 'hidden';
-        td.style.textOverflow = 'ellipsis';
-        td.style.whiteSpace = 'nowrap';
-      }
-      tr.appendChild(td);
-    });
-
-    const actionTd = document.createElement('td');
-    const saveBtn = document.createElement('button');
-    saveBtn.className = 'btn secondary';
-    saveBtn.style.fontSize = '9px';
-    saveBtn.style.padding = '2px 4px';
-    saveBtn.dataset.snifferSaveId = String(rec.id);
-    saveBtn.textContent = '+DB';
-    actionTd.appendChild(saveBtn);
-    tr.appendChild(actionTd);
-    tbody.appendChild(tr);
-  }
-
-  if (endIndex < recorderFilteredCount) {
-    tbody.appendChild(createRecorderSpacerRow((recorderFilteredCount - endIndex) * RECORDER_ROW_HEIGHT));
-  }
-
-  container.scrollTop = savedScrollTop;
-}
-
-async function loadRecorderPage(pageIndex: number, minRssi: number, minLen: number, generation: number) {
-  const requestKey = `${generation}:${pageIndex}`;
-  if (pageIndex < 0 || recorderPagesInFlight.has(requestKey)) return;
-  recorderPagesInFlight.add(requestKey);
-  try {
-    const page = await invoke<SnifferSessionPage>('sniffer_session_page', {
-      offset: pageIndex * RECORDER_PAGE_SIZE,
-      limit: RECORDER_PAGE_SIZE,
-      minRssi,
-      minLen,
-    });
-    if (generation !== recorderQueryGeneration || minRssi !== recorderLastThreshold) {
-      return;
-    }
-    recorderPageCache.set(pageIndex, page.rows);
-    touchRecorderPage(pageIndex);
-    recorderTotalCount = page.total_count;
-    recorderFilteredCount = page.filtered_count;
-    recorderStorageBytes = page.storage_bytes;
-    queueRecorderViewportRefresh();
-  } catch (err) {
-    error(`[sniffer] page load failed: ${String(err)}`);
-    appendLog(`[sniffer] Failed to load packet page: ${String(err)}`);
-  } finally {
-    recorderPagesInFlight.delete(requestKey);
-  }
-}
-
-async function ensureRecorderPagesForViewport() {
-  const container = getRecorderScrollContainer();
-  if (!container) return;
-
-  const minRssi = getRecorderThreshold();
-  const minLen = recorderHideEmptyPackets ? 1 : 0;
-  const filterChanged = recorderLastThreshold !== minRssi || recorderLastHideEmpty !== recorderHideEmptyPackets;
-  if (filterChanged) {
-    recorderLastThreshold = minRssi;
-    recorderLastHideEmpty = recorderHideEmptyPackets;
-    recorderQueryGeneration += 1;
-    clearRecorderPageCache();
-    recorderFilteredCount = 0;
-    container.scrollTop = 0;
-  }
-  const generation = recorderQueryGeneration;
-
-  const viewportHeight = Math.max(container.clientHeight, RECORDER_ROW_HEIGHT * 8);
-  const startIndex = Math.max(0, Math.floor(container.scrollTop / RECORDER_ROW_HEIGHT) - RECORDER_OVERSCAN_ROWS);
-  const endIndex = Math.max(
-    RECORDER_PAGE_SIZE,
-    Math.ceil((container.scrollTop + viewportHeight) / RECORDER_ROW_HEIGHT) + RECORDER_OVERSCAN_ROWS,
-  );
-  const firstPage = Math.floor(startIndex / RECORDER_PAGE_SIZE);
-  const lastPage = Math.floor(Math.max(0, endIndex - 1) / RECORDER_PAGE_SIZE);
-  const loads: Promise<void>[] = [];
-
-  for (let pageIndex = firstPage; pageIndex <= lastPage; pageIndex++) {
-    if (!recorderPageCache.has(pageIndex)) {
-      loads.push(loadRecorderPage(pageIndex, minRssi, minLen, generation));
-    } else {
-      touchRecorderPage(pageIndex);
-    }
-  }
-
-  if (loads.length > 0) {
-    await Promise.all(loads);
-  } else if (recorderPageCache.size === 0) {
-    await loadRecorderPage(0, minRssi, minLen, generation);
-  }
-}
-
-function queueRecorderViewportRefresh() {
-  if (recorderViewportRefreshQueued) return;
-  recorderViewportRefreshQueued = true;
-  requestAnimationFrame(() => {
-    recorderViewportRefreshQueued = false;
-    void refreshRecorderDisplay();
-  });
-}
-
-async function refreshRecorderDisplay(forceReset = false) {
-  const container = getRecorderScrollContainer();
-  if (forceReset) {
-    recorderQueryGeneration += 1;
-    clearRecorderPageCache();
-    if (container) container.scrollTop = 0;
-  }
-  renderRecorderViewport();
-  await ensureRecorderPagesForViewport();
-  renderRecorderViewport();
-}
-
-async function loadSelectedSnifferPacket(id: number | null) {
-  selectedRecorderId = id;
-  if (id === null) {
-    selectedRecorderRecord = null;
-    renderSelectedSnifferPacket();
-    renderRecorderViewport();
-    return;
-  }
-
-  selectedRecorderRecord = Array.from(recorderPageCache.values())
-    .flat()
-    .find(record => record.id === id) || null;
-
-  if (!selectedRecorderRecord) {
-    try {
-      selectedRecorderRecord = await invoke<SnifferSessionRecord | null>('sniffer_session_get', { id });
-    } catch (err) {
-      error(`[sniffer] failed to load selected packet: ${String(err)}`);
-      appendLog(`[sniffer] Failed to inspect packet: ${String(err)}`);
-      selectedRecorderRecord = null;
-    }
-  }
-
-  renderSelectedSnifferPacket();
-  renderRecorderViewport();
-}
-
-function toSavedSnifferRecord(rec: SnifferSessionRecord) {
-  return {
-    timestamp_ms: rec.timestamp_ms,
-    freq: rec.freq,
-    mod: rec.mod_name,
-    rssi: rec.rssi,
-    len: rec.len,
-    data: rec.data,
-    module: rec.module,
-  };
-}
-
-async function flushRecorderEntries() {
-  if (recorderFlushTimer !== null) {
-    window.clearTimeout(recorderFlushTimer);
-    recorderFlushTimer = null;
-  }
-  if (recorderPendingEntries.length === 0) return;
-  if (recorderFlushPromise) {
-    await recorderFlushPromise;
-    return;
-  }
-
-  const batch = recorderPendingEntries.splice(0, recorderPendingEntries.length);
-  recorderFlushPromise = (async () => {
-    try {
-      const stats = await invoke<SnifferSessionStats>('sniffer_session_append', { entries: batch });
-      recorderTotalCount = stats.total_count;
-      recorderStorageBytes = stats.storage_bytes;
-      queueRecorderViewportRefresh();
-      // Log sub-ghz sniffer packets to external services (PostgreSQL + MQTT)
-      for (const entry of batch) {
-        logSignalToExternal('subghz', {
-          frequency_mhz: entry.freq,
-          modulation: entry.mod_name || 'unknown',
-          rssi: entry.rssi,
-          data_length: entry.len,
-          raw_data: entry.data || '',
-          module_id: entry.module ?? 0,
-        });
-      }
-    } catch (err) {
-      error(`[sniffer] append failed: ${String(err)}`);
-      appendLog(`[sniffer] Failed to store packets: ${String(err)}`);
-      recorderPendingEntries.unshift(...batch);
-    } finally {
-      recorderFlushPromise = null;
-      if (recorderPendingEntries.length > 0) {
-        void flushRecorderEntries();
-      }
-    }
-  })();
-
-  await recorderFlushPromise;
-}
-
-function scheduleRecorderFlush() {
-  if (recorderPendingEntries.length >= 25) {
-    void flushRecorderEntries();
-    return;
-  }
-  if (recorderFlushTimer !== null) return;
-  recorderFlushTimer = window.setTimeout(() => {
-    recorderFlushTimer = null;
-    void flushRecorderEntries();
-  }, 200);
-}
-
-async function clearRecorderSession() {
-  if (recorderFlushTimer !== null) {
-    window.clearTimeout(recorderFlushTimer);
-    recorderFlushTimer = null;
-  }
-  recorderPendingEntries = [];
-  await invoke('sniffer_session_clear');
-  clearRecorderPageCache();
-  recorderTotalCount = 0;
-  recorderFilteredCount = 0;
-  recorderStorageBytes = 0;
-  recorderLastThreshold = Number.NaN;
-  await loadSelectedSnifferPacket(null);
-  await refreshRecorderDisplay(true);
-}
-
-async function renderSelectedSnifferPacket() {
-  const summary = document.getElementById('sniffer-detail-summary');
-  const freq = document.getElementById('sniffer-detail-freq');
-  const mod = document.getElementById('sniffer-detail-mod');
-  const rssi = document.getElementById('sniffer-detail-rssi');
-  const len = document.getElementById('sniffer-detail-len');
-  const time = document.getElementById('sniffer-detail-time');
-  const output = document.getElementById('sniffer-detail-output') as HTMLPreElement | null;
-  document.querySelectorAll<HTMLElement>('[data-sniffer-view-mode]').forEach(btn => {
-    btn.classList.toggle('selected', btn.dataset.snifferViewMode === snifferViewMode);
-  });
-
-  if (!summary || !freq || !mod || !rssi || !len || !time || !output) return;
-
-  if (!selectedRecorderRecord) {
-    summary.textContent = 'Tap a received transmission on the right to inspect it here.';
-    freq.textContent = '-';
-    mod.textContent = '-';
-    rssi.textContent = '-';
-    len.textContent = '-';
-    time.textContent = '-';
-    output.textContent = 'Tap a received transmission on the right to inspect it here.';
-    return;
-  }
-
-  const payload = getRecorderPayload(selectedRecorderRecord);
-  summary.textContent = `Viewing packet ${selectedRecorderRecord.id} in ${snifferViewMode.toUpperCase()} mode.`;
-  freq.textContent = `${selectedRecorderRecord.freq || '-'} MHz`;
-  mod.textContent = selectedRecorderRecord.mod_name || '-';
-  rssi.textContent = `${selectedRecorderRecord.rssi ?? '-'} dBm`;
-  len.textContent = String(selectedRecorderRecord.len ?? (payload ? Math.ceil(payload.length / 2) : '-'));
-  time.textContent = new Date(getRecorderTimestamp(selectedRecorderRecord)).toLocaleString();
-  output.textContent = formatSnifferPayload(payload, snifferViewMode);
-}
-
-async function saveRecorderCsv() {
-  try {
-    await flushRecorderEntries();
-    const filePath = await save({
-      defaultPath: `sharkos_sniffer_${Date.now()}.csv`,
-      filters: [{ name: 'CSV', extensions: ['csv'] }],
-    });
-    if (!filePath) return;
-
-    const minRssi = getRecorderThreshold();
-    const minLen = recorderHideEmptyPackets ? 1 : 0;
-    const rows: SnifferSessionRecord[] = [];
-
-    for (let offset = 0; ; offset += RECORDER_SAVE_PAGE_SIZE) {
-      const page = await invoke<SnifferSessionPage>('sniffer_session_page', {
-        offset,
-        limit: RECORDER_SAVE_PAGE_SIZE,
-        minRssi,
-        minLen,
-      });
-      if (page.rows.length === 0) {
-        recorderTotalCount = page.total_count;
-        recorderFilteredCount = page.filtered_count;
-        recorderStorageBytes = page.storage_bytes;
-        break;
-      }
-      rows.push(...page.rows);
-      recorderTotalCount = page.total_count;
-      recorderFilteredCount = page.filtered_count;
-      recorderStorageBytes = page.storage_bytes;
-      if (rows.length >= page.filtered_count) {
-        break;
-      }
-    }
-
-    await writeTextFile(filePath, buildRecorderCsv(rows));
-    appendLog(`[sniffer] Saved ${rows.length} packets to ${filePath}`);
-    updateRecorderCountLabel();
-  } catch (err) {
-    error(`saveRecorderCsv failed: ${String(err)}`);
-    appendLog(`[sniffer] CSV save failed: ${String(err)}`);
-  }
-}
-
-async function saveAllToDb() {
-  try {
-    await flushRecorderEntries();
-    const stats = await invoke<SnifferSessionStats>('sniffer_session_stats');
-    if (stats.total_count === 0) return;
-
-    const db = snifferDbLoad();
-    for (let offset = 0; offset < stats.total_count; offset += RECORDER_SAVE_PAGE_SIZE) {
-      const page = await invoke<SnifferSessionPage>('sniffer_session_page', {
-        offset,
-        limit: RECORDER_SAVE_PAGE_SIZE,
-        minRssi: -200,
-        minLen: 0,
-      });
-      page.rows.forEach(rec => db.push(toSavedSnifferRecord(rec)));
-    }
-    snifferDbSave(db);
-    checkSnifferDbSize();
-    appendLog(`[sniffer] Saved ${stats.total_count} packets to DB (total: ${db.length})`);
-  } catch (err) {
-    error(`[sniffer] saveAllToDb failed: ${String(err)}`);
-    appendLog(`[sniffer] Failed to save packets to DB: ${String(err)}`);
-  }
-}
-
-async function saveSingleToDb(id: number) {
-  if (id < 0) return;
-  try {
-    const rec = (Array.from(recorderPageCache.values()).flat().find(row => row.id === id))
-      || await invoke<SnifferSessionRecord | null>('sniffer_session_get', { id });
-    if (!rec) return;
-    snifferDbAdd(toSavedSnifferRecord(rec));
-    checkSnifferDbSize();
-    appendLog(`[sniffer] Saved signal at ${rec.freq}MHz to DB`);
-  } catch (err) {
-    error(`[sniffer] saveSingleToDb failed: ${String(err)}`);
-    appendLog(`[sniffer] Failed to save packet to DB: ${String(err)}`);
-  }
-}
-
-function updatePlaybackDisplay() {
-  const tbody = document.querySelector('#playback-table tbody') as HTMLElement | null;
-  if (!tbody) return;
-  const db = snifferDbLoad();
-  tbody.innerHTML = '';
-  const countEl = document.getElementById('playback-count');
-  if (countEl) countEl.textContent = `${db.length} signals`;
-  // Show most recent first, limit to 500 for performance
-  const start = Math.max(0, db.length - 500);
-  for (let i = db.length - 1; i >= start; i--) {
-    const rec = db[i];
-    const tr = document.createElement('tr');
-    const d = new Date(rec.timestamp_ms || Date.now()).toLocaleTimeString();
-    const dataStr = rec.data || '';
-    const dataShort = dataStr.length > 20 ? dataStr.substring(0, 20) + '…' : dataStr;
-    tr.innerHTML = `<td>${d}</td><td>${rec.freq||''}</td><td>${rec.mod||''}</td><td>${rec.rssi||''}</td><td>${rec.len||''}</td><td title="${dataStr}" style="font-family:monospace;font-size:10px;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${dataShort}</td><td><button class="btn" style="font-size:9px;padding:2px 6px" data-replay-idx="${i}">TX</button> <button class="btn secondary" style="font-size:9px;padding:2px 4px" data-delete-idx="${i}">✕</button></td>`;
-    tbody.appendChild(tr);
-  }
-}
-async function exportPlaybackCsv() {
-  const db = snifferDbLoad();
-  if (db.length === 0) return;
-  try {
-    await saveTextAsCsv(buildRecorderCsv(db), `sharkos_sniffer_db_${Date.now()}.csv`);
-  } catch (err) {
-    error(`exportPlaybackCsv failed: ${String(err)}`);
-    appendLog(`[playback] CSV export failed: ${String(err)}`);
-  }
-}
-
-function setPlaying(val: boolean) {
-  const wasPlaying = isPlaying;
-  isPlaying = val;
-  const playBtn = document.getElementById('playBtn') as HTMLButtonElement | null;
-  const stopBtn = document.getElementById('stopBtn') as HTMLButtonElement | null;
-  if (playBtn && stopBtn) {
-    playBtn.disabled = !!isPlaying;
-    stopBtn.disabled = !isPlaying;
-    playBtn.classList.toggle('playing', isPlaying);
-  }
-  // IMPORTANT: do NOT generate fake/simulated signal/chart data here.
-  // isPlaying controls whether incoming (real) events update charts, but
-  // the app will NOT synthesize random data anymore.
-  if (!isPlaying) {
-    // ensure any leftover sim timer is cleared (defensive)
-    if (simUpdateId) { window.clearInterval(simUpdateId); simUpdateId = null; }
-  }
-
-  // When toggling play state for the Sub‑GHz scanner, send per-radio
-  // start/stop commands so the backend/device knows which radio to control.
-  (async () => {
-    try {
-      // Ignore repeated state sets to avoid accidental duplicate stop/start.
-      if (wasPlaying === isPlaying) return;
-
-      const action = currentAction;
-      if (action !== 'sub-ghz-scanner' && action !== 'sub-ghz-recorder') return;
-
-      const macaddy = (loadSavedBTDevice()?.mac) || '';
-      const in1 = document.getElementById('subghzFreqInput1') as HTMLInputElement | null;
-      const in2 = document.getElementById('subghzFreqInput2') as HTMLInputElement | null;
-      const mod1el = document.getElementById('subghzModSelect1') as HTMLSelectElement | null;
-      const mod2el = document.getElementById('subghzModSelect2') as HTMLSelectElement | null;
-
-      // Read values (MHz) or fall back to sensible defaults
-      // in1 = subghzFreqInput1 = HIGH (433 default), in2 = subghzFreqInput2 = LOW (400 default)
-      let f1 = in1 ? Number(in1.value || in1.defaultValue || '433') : NaN;
-      let f2 = in2 ? Number(in2.value || in2.defaultValue || '400') : NaN;
-      if (isNaN(f1)) f1 = 433;
-      if (isNaN(f2)) f2 = 400;
-
-      // Read modulation choices
-      const m1 = (mod1el && mod1el.value) ? mod1el.value : 'OOK';
-      const m2 = (mod2el && mod2el.value) ? mod2el.value : '2-FSK';
-
-      // LoRa forcing: if either side selects LoRa, force both to LoRa
-      const loRaActive = (String(m1).toLowerCase() === 'lora' || String(m2).toLowerCase() === 'lora');
-      let modA = loRaActive ? 'LoRa' : m1;
-      let modB = loRaActive ? 'LoRa' : m2;
-
-      // If LoRa, clamp frequencies to 900-933 MHz
-      if (loRaActive) {
-        if (in1) { in1.value = String(Math.max(900, Math.min(933, Math.round(f1*10)/10))); }
-        if (in2) { in2.value = String(Math.max(900, Math.min(933, Math.round(f2*10)/10))); }
-        f1 = Math.max(900, Math.min(933, f1));
-        f2 = Math.max(900, Math.min(933, f2));
-        // disable second modulation selector when LoRa is active
-        if (mod2el) mod2el.disabled = true;
-      } else {
-        if (mod2el) mod2el.disabled = false;
-      }
-
-      // Enforce maximum span (MHz)
-      const MAX_SPAN_MHZ = 33;
-      if (Math.abs(f1 - f2) > MAX_SPAN_MHZ) {
-        // f1=High, f2=Low; adjust the low end (f2) to keep span within limit
-        if (f1 > f2) {
-          f2 = f1 - MAX_SPAN_MHZ;
-          if (in2) in2.value = String(Math.round(f2*10)/10);
-        } else {
-          // f2 is somehow higher than f1 (shouldn't happen but be safe)
-          f1 = f2 + MAX_SPAN_MHZ;
-          if (in1) in1.value = String(Math.round(f1*10)/10);
-        }
-      }
-
-      if (action === 'sub-ghz-scanner') {
-      if (isPlaying) {
-        const high = Math.max(f1, f2);
-        const low = Math.min(f1, f2);
-        // Update chart range and clear old data for the new sweep
-        setChartRange('channels', Math.floor(low), Math.ceil(high));
-        configureChannelsChartForAction('sub-ghz-scanner');
-        if (channelsChart) {
-          channelsChart.data.datasets.forEach(ds => { ds.data = []; if (Array.isArray(ds.backgroundColor)) (ds.backgroundColor as any[]).length = 0; });
-          channelsChart.update();
-        }
-        const startParams = {
-          top_frequency_mhz: high,
-          bottom_frequency_mhz: low,
-          modulation_one: modA,
-          modulation_two: modB,
-          frequency_mhz: high
-        };
-        await invoke<string>('run_action', { action: 'subghz.read.start', macaddy, params: JSON.stringify(startParams) });
-        appendLog(`[sub-ghz] start -> high=${high}MHz low=${low}MHz mod1=${modA} mod2=${modB}`);
-      } else {
-        await invoke<string>('run_action', { action: 'subghz.read.stop', macaddy, params: JSON.stringify({}) });
-        appendLog('[sub-ghz] stop');
-      }
-      } else if (action === 'sub-ghz-recorder') {
-        // ── Packet Sniffer start/stop ──
-        if (isPlaying) {
-          const sniffFreqLow = parseFloat((document.getElementById('sniffer-freq-low') as HTMLInputElement)?.value || '400');
-          const sniffFreqHigh = parseFloat((document.getElementById('sniffer-freq-high') as HTMLInputElement)?.value || '433');
-          const sniffMod1 = (document.getElementById('sniffer-mod') as HTMLSelectElement)?.value || 'OOK';
-          const sniffMod2 = (document.getElementById('sniffer-mod-two') as HTMLSelectElement)?.value || '2-FSK';
-          const sniffThresh = getRecorderThreshold();
-          const sniffParams = {
-            top_frequency_mhz: Math.max(sniffFreqLow, sniffFreqHigh),
-            bottom_frequency_mhz: Math.min(sniffFreqLow, sniffFreqHigh),
-            modulation: sniffMod1,
-            modulation_one: sniffMod1,
-            modulation_two: sniffMod2,
-            rssi_threshold: sniffThresh
-          };
-          await invoke<string>('run_action', { action: 'subghz.record.start', macaddy, params: JSON.stringify(sniffParams) });
-          appendLog(`[sniffer] start -> ${sniffParams.bottom_frequency_mhz}-${sniffParams.top_frequency_mhz}MHz mod1=${sniffMod1} mod2=${sniffMod2} rssi>=${sniffThresh}`);
-        } else {
-          await invoke<string>('run_action', { action: 'sub-ghz-recorder-stop', macaddy, params: JSON.stringify({}) });
-          await flushRecorderEntries();
-          appendLog('[sniffer] stop');
-          await refreshRecorderDisplay();
-        }
-      }
-    } catch (e) {
-      error('[sub-ghz] start/stop dispatch failed: ' + String(e));
-    }
-  })();
-}
-
-function setRecording(val: boolean) {
-  isRecording = val;
-  const rec = document.getElementById('recordBtn');
-  if (rec) rec.classList.toggle('recording', isRecording);
-  appendLog(isRecording ? '--- RECORDING STARTED ---' : '--- RECORDING STOPPED ---');
-}
-
-function enableHeaderControls(enabled: boolean) {
-  const rec = document.getElementById('recordBtn') as HTMLButtonElement | null;
-  const play = document.getElementById('playBtn') as HTMLButtonElement | null;
-  const stop = document.getElementById('stopBtn') as HTMLButtonElement | null;
-  if (rec) { rec.style.display = enabled ? '' : 'none'; rec.disabled = !enabled; }
-  if (play) { play.style.display = enabled ? '' : 'none'; play.disabled = !enabled || isPlaying; play.classList.toggle('playing', isPlaying); }
-  if (stop) { stop.style.display = enabled ? '' : 'none'; stop.disabled = !enabled || !isPlaying; }
-  const hdr = document.getElementById('subghz-header-controls') as HTMLElement | null;
-  if (hdr) {
-    // show header subghz controls only when header controls are enabled and
-    // the current action is the sub-ghz scanner; otherwise hide.
-    hdr.style.display = enabled && currentAction === 'sub-ghz-scanner' ? '' : 'none';
-  }
-  const wifihdr = document.getElementById('wifi-header-controls') as HTMLElement | null;
-  if (wifihdr) {
-    wifihdr.style.display = enabled && currentAction === 'wifi-channel-scan' ? '' : 'none';
-  }
-}
-
-const BT_PERMISSIONS = [
-  'android.permission.BLUETOOTH_SCAN',
-  'android.permission.BLUETOOTH_CONNECT',
-  'android.permission.ACCESS_FINE_LOCATION'
+const JAM_SUB_LABELS = [
+  '303.9', '310.0', '315.0', '318.0', '345.0',
+  '390.0', '418.0', '433.1', '433.9', '434.8', '462.6',
+  '868.0', '868.4', '902.5', '915.0', '927.5',
 ];
+const jammerAlerts: string[] = [];
 
-/** Check if all Bluetooth permissions are already granted (sync, via AndroidBridge). */
-function checkBluetoothPermissions(): boolean {
-  if (!window.AndroidBridge) {
-    info('checkBluetoothPermissions: no AndroidBridge (not on Android?), assuming granted');
-    return true;
-  }
-  return window.AndroidBridge.hasPermissions(JSON.stringify(BT_PERMISSIONS));
+// ── Toast & Chompy Mascot ───────────────────────────────────────────────────
+let toastTimer: number | null = null;
+function toast(msg: string) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.classList.remove('show'), 2500);
 }
 
-/**
- * Request Bluetooth runtime permissions via the native AndroidBridge.
- * Returns a Promise that resolves to `true` once the user responds.
- * The actual grant/deny result arrives via the 'permissions-result' CustomEvent.
- */
-function requestBluetoothPermissions(): Promise<boolean> {
-  if (!window.AndroidBridge) {
-    info('requestBluetoothPermissions: no AndroidBridge, skipping');
-    return Promise.resolve(true);
+const chompyQuips = [
+  '( ^‿^ ) ready to sniff! tap a module below',
+  '( ◕‿◕ )ﾉ BLE fan blaster & profiles ready!',
+  '( ⌐■_■ ) all-band jammer guard armed',
+  '( ◉‿◉ ) Matrix-shark online — zero bloat!',
+  '( ★‿★ ) tip: tap Diag to check all radios',
+];
+let quipIdx = 0;
+
+function setMascot(moodTag: string, speech: string, ok = false) {
+  const tag = document.getElementById('mascotMoodTag');
+  const sp = document.getElementById('mascotSpeech');
+  const qs = document.getElementById('homeQuickStatus');
+  if (tag) {
+    tag.textContent = moodTag;
+    tag.classList.toggle('ok', ok);
+    tag.classList.toggle('fail', /FAIL|ERR/.test(moodTag));
   }
-  // If already granted, short-circuit
-  if (checkBluetoothPermissions()) {
-    info('requestBluetoothPermissions: already granted');
-    return Promise.resolve(true);
-  }
-  return new Promise((resolve) => {
-    // Listen for the one-shot permission result from MainActivity
-    const handler = (ev: Event) => {
-      window.removeEventListener('permissions-result', handler);
-      const detail = (ev as CustomEvent).detail;
-      info(`requestBluetoothPermissions: result = ${JSON.stringify(detail)}`);
-      // Check if all BT permissions are now granted
-      const allGranted = checkBluetoothPermissions();
-      resolve(allGranted);
-    };
-    window.addEventListener('permissions-result', handler);
-    info('requestBluetoothPermissions: showing system permission dialog');
-    window.AndroidBridge!.requestPermissions(JSON.stringify(BT_PERMISSIONS));
-  });
-};
-async function requestPermissionsRust() {
-  info('[requestPermissionsRust] Ensuring BT permissions before Rust call');
-  const granted = await requestBluetoothPermissions();
-  if (!granted) {
-    error('[requestPermissionsRust] BT permissions denied by user');
+  if (sp) sp.textContent = speech;
+  if (qs) qs.textContent = moodTag;
+}
+
+let offlineDismissed = false;
+
+function updateConnectGate() {
+  const gate = document.getElementById('connectGateModal');
+  const bleModal = document.getElementById('bleModal');
+  if (!gate) return;
+  if (isConnected) {
+    offlineDismissed = false;
+    gate.classList.remove('open');
     return;
   }
-  info('[requestPermissionsRust] Permissions granted, invoking Rust command');
-  const result = await invoke<string[][]>("trigger_bluetooth_connection_screen", {macaddy: ""});
-  info(`[requestPermissionsRust] result: ${JSON.stringify(result)}`);
+  const picking = !!bleModal?.classList.contains('open');
+  const show = !offlineDismissed && !picking;
+  gate.classList.toggle('open', show);
+  const txt = document.getElementById('connectGateText');
+  if (txt) {
+    txt.textContent = selectedMac
+      ? `Disconnected from ${selectedName || 'SharkOS'} (${selectedMac}). Auto-reconnecting in the background...`
+      : 'No SharkOS device connected yet. Tap Connect BLE to pair.';
+  }
 }
-async function requestBluetoothConnectionRust(macaddy: string) {
-  info(`[requestBluetoothConnectionRust] Ensuring BT permissions before Rust call (mac=${macaddy})`);
-  const granted = await requestBluetoothPermissions();
-  if (!granted) {
-    error('[requestBluetoothConnectionRust] BT permissions denied by user');
+
+function updateBlePill() {
+  const pill = document.getElementById('blePillBtn');
+  const lbl = document.getElementById('blePillLabel');
+  const cfg = document.getElementById('cfgDeviceText');
+  if (pill) pill.classList.toggle('connected', isConnected);
+  if (lbl) {
+    lbl.textContent = selectedMac
+      ? (isConnected ? `${selectedName || 'SharkOS'} · OK` : (selectedName || selectedMac))
+      : 'Connect BLE';
+  }
+  if (cfg) {
+    cfg.textContent = selectedMac
+      ? `Selected: ${selectedName || 'SharkOS'} (${selectedMac})`
+      : 'No SharkOS device selected — tap Choose Device';
+  }
+  updateConnectGate();
+}
+
+// ── Navigation ──────────────────────────────────────────────────────────────
+let activeTab = 'home';
+const activeSubByGroup: Record<string, string> = { tools: 'subghz' };
+let wifiScanTimer: number | null = null;
+let wifiScanStartMs = 0;
+
+function stopWifiScanTimer() {
+  if (wifiScanTimer !== null) {
+    window.clearInterval(wifiScanTimer);
+    wifiScanTimer = null;
+  }
+}
+
+function stopEspBackgroundScripts() {
+  stopWifiScanTimer();
+  if (isConnected && selectedMac) {
+    sendCmd('sys.stop', undefined, true);
+  }
+}
+
+function openTab(tabName: string, subName?: string) {
+  const changedTab = tabName !== activeTab;
+  const changedSub = subName !== undefined && subName !== activeSubByGroup[tabName];
+  if (changedTab || changedSub) stopEspBackgroundScripts();
+  activeTab = tabName;
+  document.querySelectorAll<HTMLElement>('.nav-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tabName);
+  });
+  document.querySelectorAll<HTMLElement>('.tab-pane').forEach((p) => {
+    p.classList.toggle('active', p.id === `tab-${tabName}`);
+  });
+  if (subName) applySub(tabName, subName);
+}
+
+function applySub(group: string, subName: string) {
+  activeSubByGroup[group] = subName;
+  const strip = document.querySelector(`.pill-strip[data-pill-group="${group}"]`);
+  if (!strip) return;
+  strip.querySelectorAll<HTMLElement>('.seg-pill').forEach((b) => {
+    b.classList.toggle('active', b.dataset.sub === subName);
+  });
+  const parent = document.getElementById(`tab-${group}`);
+  parent?.querySelectorAll<HTMLElement>('.sub-pane').forEach((p) => {
+    p.classList.toggle('active', p.id === `sub-${subName}`);
+  });
+}
+
+function openSub(group: string, subName: string) {
+  if (subName !== activeSubByGroup[group]) stopEspBackgroundScripts();
+  applySub(group, subName);
+}
+
+// ── Send Action Helper ──────────────────────────────────────────────────────
+// Activity bar: one line of command state, visible on every screen.
+function setActivity(kind: 'idle' | 'sending' | 'sent' | 'failed', text: string) {
+  const chip = document.getElementById('actChip');
+  const txt = document.getElementById('actText');
+  if (!chip || !txt) return;
+  const map = { idle: ['IDLE', ''], sending: ['SENDING', 'trace'], sent: ['SENT', 'rx'], failed: ['FAILED', 'fail'] } as const;
+  const [label, cls] = map[kind];
+  chip.textContent = label;
+  chip.className = `chip ${cls}`;
+  txt.textContent = text;
+}
+
+let failRetry: (() => void) | null = null;
+function showFailReceipt(action: string, params: Record<string, unknown> | undefined, reason: string) {
+  document.getElementById('failTitle')!.textContent = `${action} didn't reach SharkOS`;
+  document.getElementById('failReason')!.textContent = `${reason}. Nothing was transmitted.`;
+  failRetry = () => { sendCmd(action, params); };
+  document.getElementById('failReceipt')!.classList.remove('hidden');
+}
+function hideFailReceipt() {
+  failRetry = null;
+  document.getElementById('failReceipt')?.classList.add('hidden');
+}
+
+async function sendCmd(action: string, params?: Record<string, unknown>, silent = false): Promise<string | null> {
+  if (!selectedMac) {
+    if (!silent) {
+      setActivity('failed', `${action} · no device selected`);
+      toast('Select a SharkOS BLE device first');
+      openBleModal();
+    }
+    return null;
+  }
+  // The control the user just pressed shows Sending → Sent / Failed in place.
+  const ae = document.activeElement;
+  const btn = !silent && ae instanceof HTMLButtonElement && ae.classList.contains('btn') ? ae : null;
+  if (!silent) setActivity('sending', action);
+  if (btn) { btn.classList.remove('is-sent', 'is-failed'); btn.classList.add('is-sending'); }
+  const t0 = performance.now();
+  try {
+    const res = await invoke<string>('run_action', {
+      action,
+      macaddy: selectedMac,
+      params: params ? JSON.stringify(params) : null,
+    });
+    isConnected = true;
+    updateBlePill();
+    const ms = Math.round(performance.now() - t0);
+    if (!silent) { setActivity('sent', `${action} · accepted ${ms} ms`); hideFailReceipt(); }
+    if (btn) {
+      btn.classList.remove('is-sending');
+      btn.classList.add('is-sent');
+      window.setTimeout(() => btn.classList.remove('is-sent'), 1500);
+    }
+    return res;
+  } catch (e) {
+    const reason = String(e).slice(0, 60);
+    if (!silent) {
+      setActivity('failed', `${action} · ${reason}`);
+      showFailReceipt(action, params, reason);
+      toast(`BLE error: ${String(e).slice(0, 48)}`);
+    }
+    if (btn) {
+      btn.classList.remove('is-sending');
+      btn.classList.add('is-failed');
+      window.setTimeout(() => btn.classList.remove('is-failed'), 3000);
+    }
+    return null;
+  }
+}
+
+// ── Persistent Profiles Helpers (BLE Remotes + Universal Quick Profiles) ────
+function loadBleProfiles(): BleRemoteProfile[] {
+  try { return JSON.parse(localStorage.getItem(SAVED_BLE_PROFILES_KEY) || '[]'); }
+  catch { return []; }
+}
+function saveBleProfiles(list: BleRemoteProfile[]) {
+  localStorage.setItem(SAVED_BLE_PROFILES_KEY, JSON.stringify(list));
+}
+function loadQuickProfiles(): QuickProfile[] {
+  try { return JSON.parse(localStorage.getItem(SAVED_QUICK_PROFILES_KEY) || '[]'); }
+  catch { return []; }
+}
+function saveQuickProfiles(list: QuickProfile[]) {
+  localStorage.setItem(SAVED_QUICK_PROFILES_KEY, JSON.stringify(list));
+}
+
+function addQuickProfile(item: Omit<QuickProfile, 'id'>) {
+  const list = loadQuickProfiles();
+  list.push({ ...item, id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}` });
+  saveQuickProfiles(list.slice(-40));
+  renderHomeProfiles();
+}
+
+function renderBleProfilesUI() {
+  const profiles = loadBleProfiles();
+  const sel = document.getElementById('bleProfSelect') as HTMLSelectElement | null;
+  const nameIn = document.getElementById('bleProfName') as HTMLInputElement | null;
+  const pad = document.getElementById('bleRemotePad');
+  if (!sel || !pad) return;
+
+  const prevSelected = sel.value || nameIn?.value || (profiles[0]?.profile ?? '');
+  sel.innerHTML = '';
+  if (profiles.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '(No saved remotes yet)';
+    sel.appendChild(opt);
+    pad.innerHTML = '<div class="diag-detail" style="grid-column:1/-1">Scan or enter your fan remote hex above, name the button, and tap 💾 Save Button.</div>';
     return;
   }
-  info(`[requestBluetoothConnectionRust] Permissions granted, invoking Rust command (mac=${macaddy})`);
-  const result = await invoke<string[][]>("trigger_bluetooth_connection_screen", {macaddy: macaddy});
-  info(`[requestBluetoothConnectionRust] result: ${JSON.stringify(result)}`);
-}
 
-// Persistent saved Bluetooth device (name + mac) helpers using localStorage
-function loadSavedBTDevice(): { name?: string; mac?: string } | null {
-  const raw = localStorage.getItem('savedBTDevice');
-  if (!raw) return null;
-  try { return JSON.parse(raw); } catch { return null; }
-}
-
-function saveSavedBTDevice(name: string, mac: string) {
-  localStorage.setItem('savedBTDevice', JSON.stringify({ name, mac }));
-}
-
-// ── External integration settings (PostgreSQL + MQTT) ──────────────────────
-const PG_SETTINGS_KEY   = 'sharkos_pg_settings';
-const MQTT_SETTINGS_KEY = 'sharkos_mqtt_settings';
-
-function loadPgSettings(): Record<string, string | number> {
-  try { return JSON.parse(localStorage.getItem(PG_SETTINGS_KEY) || '{}'); } catch { return {}; }
-}
-function savePgSettingsLocal(s: Record<string, string | number>) {
-  localStorage.setItem(PG_SETTINGS_KEY, JSON.stringify(s));
-}
-function loadMqttSettings(): Record<string, string | number> {
-  try {
-    const s = JSON.parse(localStorage.getItem(MQTT_SETTINGS_KEY) || '{}');
-    if (s['port'] === 5672) { s['port'] = 1883; localStorage.setItem(MQTT_SETTINGS_KEY, JSON.stringify(s)); }
-    return s;
-  } catch { return {}; }
-}
-function saveMqttSettingsLocal(s: Record<string, string | number>) {
-  localStorage.setItem(MQTT_SETTINGS_KEY, JSON.stringify(s));
-}
-
-// Push WiFi + MQTT config to the connected ESP32 over BLE (fire-and-forget)
-async function pushMqttConfigToEsp(macaddy: string) {
-  const s = loadMqttSettings();
-  const host         = (s['host']         as string) || '';
-  const port         = (s['port']         as number) || 1883;
-  const username     = (s['username']     as string) || '';
-  const mqttPassword = (s['mqttPassword'] as string) || '';
-  const wifiSsid     = (s['wifiSsid']     as string) || '';
-  const wifiPassword = (s['wifiPassword'] as string) || '';
-  if (!host && !wifiSsid) return; // nothing configured yet
-  try {
-    await invoke<string>('run_action', {
-      action: 'wifi.mqtt.config',
-      macaddy,
-      params: JSON.stringify({
-        ssid: wifiSsid,
-        wifi_password: wifiPassword,
-        mqtt_host: host,
-        mqtt_port: port,
-        mqtt_username: username,
-        mqtt_password: mqttPassword,
-      }),
-    });
-  } catch (e) {
-    error('[mqtt] failed to push config to ESP32: ' + String(e));
-  }
-}
-
-// Simple per-type throttle: log at most once per 400 ms per signal type
-const _extLogLastMs: Record<string, number> = { wifi: 0, subghz: 0, bluetooth: 0 };
-const EXT_LOG_THROTTLE_MS = 400;
-
-async function logSignalToExternal(signalType: string, signalData: Record<string, unknown>) {
-  const now = Date.now();
-  if (now - (_extLogLastMs[signalType] ?? 0) < EXT_LOG_THROTTLE_MS) return;
-  _extLogLastMs[signalType] = now;
-  // Fire-and-forget — never block the UI for external logging
-  invoke('log_signal_external', {
-    signalType,
-    signalJson: JSON.stringify(signalData),
-  }).catch(() => {});
-}
-
-// Populate the settings form fields from localStorage
-function populateSettingsForms() {
-  const pg   = loadPgSettings();
-  const mqtt = loadMqttSettings();
-  const setVal = (id: string, val: string | number | undefined) => {
-    const el = document.getElementById(id) as HTMLInputElement | null;
-    if (el && val !== undefined) el.value = String(val);
-  };
-  setVal('pg-host',     pg['host']     as string);
-  setVal('pg-port',     pg['port']     as number || 5432);
-  setVal('pg-database', pg['database'] as string);
-  setVal('pg-username', pg['username'] as string);
-  // never pre-fill passwords from storage
-  setVal('mqtt-wifi-ssid', mqtt['wifiSsid']  as string);
-  // never pre-fill wifi-password or mqtt-password from storage
-  setVal('mqtt-host',      mqtt['host']      as string);
-  setVal('mqtt-port',      mqtt['port']      as number || 1883);
-  setVal('mqtt-username',  mqtt['username']  as string);
-  setVal('mqtt-client-id', mqtt['clientId']  as string);
-}
-
-// Update the header 'connectedDevice' display from saved device
-function updateConnectedDeviceDisplay() {
-  const connected = document.getElementById('connectedDevice');
-  const saved = loadSavedBTDevice();
-  if (!connected) return;
-  if (saved && saved.mac && saved.mac.length > 0) {
-    connected.textContent = `${saved.name || 'Saved device'} (${saved.mac})`;
-  } else {
-    connected.textContent = 'No device connected';
-  }
-}
-
-// Open/close device picker modal and manage device list
-async function refreshDeviceList(): Promise<void> {
-  const select = document.getElementById('deviceSelect') as HTMLSelectElement | null;
-  const msg = document.getElementById('devicePickerMsg') as HTMLElement | null;
-  if (!select) return;
-  select.innerHTML = '';
-  const scanningOpt = document.createElement('option');
-  scanningOpt.value = '';
-  scanningOpt.text = 'Scanning for paired devices...';
-  select.appendChild(scanningOpt);
-  try {
-    const devices = await invoke<string[][]>('trigger_bluetooth_connection_screen', { macaddy: '' });
-    select.innerHTML = '';
-    if (!devices || devices.length === 0) {
-      const emptyOpt = document.createElement('option');
-      emptyOpt.value = '';
-      emptyOpt.text = 'No paired / bonded devices found';
-      select.appendChild(emptyOpt);
-      (document.getElementById('saveDeviceBtn') as HTMLButtonElement).disabled = true;
-      (document.getElementById('openBTScreenBtn') as HTMLButtonElement).disabled = true;
-      if (msg) msg.textContent = 'No paired devices found.';
-      return;
-    }
-    devices.forEach(d => {
-      const name = d[0] || 'Unknown';
-      const mac = d[1] || '';
-      const bonded = d[3] === 'true';
-      const opt = document.createElement('option');
-      opt.value = mac;
-      opt.text = `${name} — ${mac}${bonded ? ' (bonded)' : ''}`;
-      opt.setAttribute('data-name', name);
-      select.appendChild(opt);
-    });
-    const saved = loadSavedBTDevice();
-    if (saved && saved.mac) {
-      const idx = Array.from(select.options).findIndex(o => o.value === saved.mac);
-      if (idx >= 0) select.selectedIndex = idx;
-    }
-    (document.getElementById('saveDeviceBtn') as HTMLButtonElement).disabled = false;
-    (document.getElementById('openBTScreenBtn') as HTMLButtonElement).disabled = false;
-    if (msg) msg.textContent = `${devices.length} device(s) found`;
-  } catch (e) {
-    select.innerHTML = '';
-    const errOpt = document.createElement('option');
-    errOpt.value = '';
-    errOpt.text = 'Error reading devices';
-    select.appendChild(errOpt);
-    if (msg) msg.textContent = 'Error while scanning for devices';
-    (document.getElementById('saveDeviceBtn') as HTMLButtonElement).disabled = true;
-    (document.getElementById('openBTScreenBtn') as HTMLButtonElement).disabled = true;
-  }
-}
-
-async function showDevicePicker() {
-  const overlay = document.getElementById('device-picker-overlay') as HTMLElement | null;
-  if (!overlay) return;
-  overlay.hidden = false;
-  const msg = document.getElementById('devicePickerMsg') as HTMLElement | null;
-  if (msg) msg.textContent = 'Refreshing device list...';
-  await refreshDeviceList();
-  if (msg) msg.textContent = '';
-}
-function hideDevicePicker() {
-  const overlay = document.getElementById('device-picker-overlay') as HTMLElement | null;
-  if (!overlay) return;
-  overlay.hidden = true;
-}
-
-// <-- initialize UI & listeners -->
-async function setup() {
-  info('setup: initializing UI');
-  // count incoming packets and throttle chart redraws
-  let packetCounter = 0;
-  let channelUpdateScheduled = false;
-  let freqRestartTimer: number | null = null;
-  setInterval(() => {
-    if (packetCounter > 0) {
-      console.debug(`[radio] packets last 10s: ${packetCounter}`);
-      packetCounter = 0;
-    }
-  }, 10000);
-
-  // Lock to landscape (both directions). Try 'landscape' first, fall back to
-  // locking each direction individually for older WebView versions.
-  const screenOrientation = screen.orientation as ScreenOrientation & {
-    lock?: (o: string) => Promise<void>;
-  };
-  if (screenOrientation?.lock) {
-    screenOrientation.lock('landscape').catch(() =>
-      screenOrientation.lock!('landscape-primary').catch(() =>
-        screenOrientation.lock!('landscape-secondary').catch(() => {})
-      )
-    );
-  }
-  // ensure we have file read/write permissions on Android before using storage
-  async function ensureFilePermissions(): Promise<boolean> {
-    const androidBridge = window.AndroidBridge;
-    if (!androidBridge) {
-      return true;
-    }
-    const perms = ['android.permission.WRITE_EXTERNAL_STORAGE','android.permission.READ_EXTERNAL_STORAGE'];
-    const have = androidBridge.hasPermissions(JSON.stringify(perms));
-    if (have) return true;
-    return new Promise(resolve => {
-      const handler = (ev: Event) => {
-        window.removeEventListener('permissions-result', handler);
-        const ok = androidBridge.hasPermissions(JSON.stringify(perms));
-        resolve(ok);
-      };
-      window.addEventListener('permissions-result', handler);
-      androidBridge.requestPermissions(JSON.stringify(perms));
-    });
-  }
-  const storageOk = await ensureFilePermissions();
-  if (!storageOk) {
-    error('Storage permissions denied');
-  }
-
-  // build charts (templates)
-  sensorChart = (function initSensor(){
-    const ctx = document.getElementById('sensorChart') as HTMLCanvasElement | null;
-    if (!ctx) return null;
-    // Let Chart.js responsive mode size the canvas to its container
-    return new Chart(ctx, {
-      type: 'line',
-      data: { labels: [], datasets: [
-        { label: 'X', data: [], borderColor: cssVar('--danger','rgb(255,99,132)'), tension:0.1 },
-        { label: 'Y', data: [], borderColor: cssVar('--accent','rgb(54,162,235)'), tension:0.1 },
-        { label: 'Z', data: [], borderColor: cssVar('--tertiary','rgb(75,192,192)'), tension:0.1 }
-      ]},
-      options: { responsive:true, maintainAspectRatio:false, animation:false, scales:{x:{display:false}, y:{min:-2,max:2}} }
-    });
-  })();
-  info('setup: sensor chart initialized');
-
-  const tChartsStart = performance.now();
-  signalChart = createSignalChart();
-  info('setup: signalChart created');
-  channelsChart = createChannelsChart();
-  info('setup: channelsChart created');
-  info(`charts init took ${Math.round(performance.now() - tChartsStart)}ms`);
-
-  // zoom handlers are attached in chart creation
-
-  // Wire header sub‑GHz frequency controls (moved into header). These are
-  // hidden by default and shown only when the Sub‑GHz scanner view is active.
-  // (Legacy +/- buttons removed; frequency adjustment is via the rotary dial.)
-  const hdrControls = document.getElementById('subghz-header-controls') as HTMLElement | null;
-
-  // Periodically toggle header controls visibility based on current view/action.
-  setInterval(() => {
-    try {
-      if (!hdrControls) return;
-      const shouldShow = (currentView === 'chart-screen' && currentAction === 'sub-ghz-scanner');
-      hdrControls.style.display = shouldShow ? '' : 'none';
-    } catch (e) { /* noop */ }
-  }, 200);
-
-  // main menu buttons — skip the dedicated `systemInfoBtn` so it can
-  // perform a single special-purpose Bluetooth command without navigating.
-  document.querySelectorAll('.menu-btn').forEach(btn => {
-    if ((btn as HTMLElement).id === 'systemInfoBtn') return;
-    btn.addEventListener('click', (ev) => {
-        const action = (ev.currentTarget as HTMLElement).dataset.action || '';
-        navigateToAction(action, false);
-    });
+  let activeProf = profiles.find((p) => p.profile === prevSelected) || profiles[0];
+  profiles.forEach((p) => {
+    const opt = document.createElement('option');
+    opt.value = p.profile;
+    opt.textContent = `${p.profile} (${p.buttons.length} btn)`;
+    if (p.profile === activeProf.profile) opt.selected = true;
+    sel.appendChild(opt);
   });
-  info('setup: main menu buttons wired');
+  if (nameIn && activeProf) nameIn.value = activeProf.profile;
 
-  // ── Main menu pagination ──────────────────────────────────────────────
-  // Shows MENU_PER_PAGE buttons at a time in the #main-menu grid.
-  // Supports tap (prev/next buttons), dot navigation, and horizontal swipe.
-  {
-    const MENU_PER_PAGE = 8;
-    let menuPage = 0;
-
-    const menuEl   = document.getElementById('main-menu');
-    const prevBtn  = document.getElementById('menuPrevBtn')   as HTMLButtonElement | null;
-    const nextBtn  = document.getElementById('menuNextBtn')   as HTMLButtonElement | null;
-    const pageLabel= document.getElementById('menu-page-label');
-    const dotsEl   = document.getElementById('menu-dots');
-
-    // Collect all menu buttons inside #main-menu only (not submenus)
-    const menuBtns: HTMLElement[] = menuEl
-      ? Array.from(menuEl.querySelectorAll<HTMLElement>('.menu-btn'))
-      : [];
-
-    const totalPages = Math.max(1, Math.ceil(menuBtns.length / MENU_PER_PAGE));
-
-    // Build dot buttons
-    if (dotsEl) {
-      for (let i = 0; i < totalPages; i++) {
-        const dot = document.createElement('button');
-        dot.className = 'menu-dot' + (i === 0 ? ' active' : '');
-        dot.setAttribute('aria-label', `Page ${i + 1}`);
-        dot.addEventListener('click', () => gotoMenuPage(i));
-        dotsEl.appendChild(dot);
-      }
-    }
-
-    function gotoMenuPage(p: number) {
-      menuPage = Math.max(0, Math.min(p, totalPages - 1));
-
-      // Show only the buttons belonging to the current page
-      menuBtns.forEach((btn, idx) => {
-        btn.style.display = Math.floor(idx / MENU_PER_PAGE) === menuPage ? '' : 'none';
-      });
-
-      if (prevBtn)   prevBtn.disabled  = menuPage === 0;
-      if (nextBtn)   nextBtn.disabled  = menuPage === totalPages - 1;
-      if (pageLabel) pageLabel.textContent = `${menuPage + 1}/${totalPages}`;
-
-      // Sync dot highlight
-      if (dotsEl) {
-        Array.from(dotsEl.children).forEach((dot, i) => {
-          dot.classList.toggle('active', i === menuPage);
-        });
-      }
-    }
-
-    if (prevBtn) prevBtn.addEventListener('click', () => gotoMenuPage(menuPage - 1));
-    if (nextBtn) nextBtn.addEventListener('click', () => gotoMenuPage(menuPage + 1));
-
-    // Swipe gesture on the menu grid (passive so scrolling isn't blocked)
-    if (menuEl) {
-      let swipeStartX = 0;
-      let swipeStartY = 0;
-      menuEl.addEventListener('touchstart', (e: TouchEvent) => {
-        swipeStartX = e.touches[0].clientX;
-        swipeStartY = e.touches[0].clientY;
-      }, { passive: true });
-      menuEl.addEventListener('touchend', (e: TouchEvent) => {
-        const dx = e.changedTouches[0].clientX - swipeStartX;
-        const dy = e.changedTouches[0].clientY - swipeStartY;
-        // Only register as horizontal swipe if dx is dominant and >50px
-        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-          gotoMenuPage(menuPage + (dx < 0 ? 1 : -1));
+  pad.innerHTML = '';
+  activeProf.buttons.forEach((btn) => {
+    const card = document.createElement('div');
+    card.className = 'hub-card';
+    card.style.position = 'relative';
+    card.innerHTML = `
+      <div class="hub-card-head">
+        <div class="hub-icon c-amber">⚡</div>
+        <button class="btn sm danger" data-del-btn="${btn.id}" style="min-width:36px;padding:0 8px" aria-label="Delete button">✕</button>
+      </div>
+      <div class="hub-title"></div>
+      <div class="hub-desc"></div>
+    `;
+    const goes = btn.goes || 1;
+    card.querySelector('.hub-title')!.textContent = btn.label;
+    card.querySelector('.hub-desc')!.textContent = `${(btn.raw_hex || btn.manufacturer || btn.name || '').slice(0, 16)}… · ${goes}×`;
+    card.onclick = (ev) => {
+      const target = ev.target as HTMLElement;
+      if (target.dataset.delBtn) {
+        ev.stopPropagation();
+        const all = loadBleProfiles();
+        const pf = all.find((x) => x.profile === activeProf.profile);
+        if (pf) {
+          pf.buttons = pf.buttons.filter((b) => b.id !== btn.id);
+          saveBleProfiles(all.filter((x) => x.buttons.length > 0));
+          renderBleProfilesUI();
+          renderHomeProfiles();
         }
-      }, { passive: true });
-    }
-
-    // Initial render
-    gotoMenuPage(0);
-    info(`setup: menu pagination ready (${menuBtns.length} items, ${totalPages} pages)`);
-  }
-
-  // Wire the System Info button to send a one-shot status command over
-  // Bluetooth (no navigation or UI changes).
-  const sysBtn = document.getElementById('systemInfoBtn') as HTMLButtonElement | null;
-  if (sysBtn) {
-    sysBtn.addEventListener('click', async (ev) => {
-      try {
-        // Ensure permissions on Android before calling into Rust/Rust->Java
-        const ok = await requestBluetoothPermissions();
-        if (!ok) {
-          appendLog('System Info: Bluetooth permissions denied');
-          return;
-        }
-        appendLog('System Info: sending status request...');
-        // Use existing backend plumbing to send a one-shot status query.
-        // We now invoke `status.info` so the device can return the full status
-        // protobuf defined by our new schema. The UI will detect that and show
-        // the status screen.
-        const result = await invoke<string>('run_action', { action: 'status.info', macaddy: '' });
-        appendLog(`System Info: run_action result: ${result}`);
-      } catch (e) {
-        appendLog('System Info: error sending status: ' + String(e));
-      }
-    });
-  }
-  info('setup: main menu buttons wired');
-
-  // navigate to a menu action (reusable from click handlers and routing)
-  async function navigateToAction(action: string, replaceHistory = false) {
-    const map = menuToTemplate[action];
-    currentView = map?.view || 'chart-screen';
-
-    // hide any open submenus / charts first
-    hideMenus();
-
-    // remember last selected UI action (used by header Play/Stop)
-    currentAction = action;
-
-    // If this action maps to a *submenu* (id ends with '-menu' or is our
-    // special algorithms panel), just show it.
-    if (map && map.view && (map.view.endsWith('-menu') || map.view === 'sub-ghz-algorithms' || map.view === 'sub-ghz-disruptor' || map.view === 'sub-ghz-smart-disruptor' || map.view === 'wifi-wireshark' || map.view === 'wifi-https-cracker' || map.view === 'wifi-wpa-cracker' || map.view === 'settings-menu')) {
-      if (replaceHistory) history.replaceState({view: map.view}, '', '#'+action);
-      else history.pushState({view: map.view}, '', '#'+action);
-      showView(map.view);
-      if (map.chart) showChart(map.chart as any);
-      appendLog(`Opened submenu: ${action}`);
-      enableHeaderControls(true);
-
-      // Lazy-init the smart disruptor chart when its section becomes visible
-      if (map.view === 'sub-ghz-smart-disruptor') {
-        setTimeout(() => ensureSmartDisruptorChart(), 80);
-      }
-      // Pre-fill settings forms from localStorage on open
-      if (map.view === 'settings-menu') {
-        populateSettingsForms();
-      }
-
-      // When opening the Sub-GHz submenu, probe CC1101 connectivity and
-      // show a popup if either radio is disconnected.
-      if (action === 'subghz') {
-        (async () => {
-          try {
-            const macaddy = (loadSavedBTDevice()?.mac) || '';
-            await invoke<string>('run_action', { action: 'status.info', macaddy, params: null });
-            // The status response will arrive asynchronously via BLE notification
-            // and be decoded by handleRadioSignalData → showStatusObject.
-            // We set a flag so the status handler can also show the radio popup.
-            pendingRadioCheck = true;
-          } catch (e) {
-            appendLog(`sub-ghz radio check failed: ${String(e)}`);
-          }
-        })();
-      }
-
-      // DO NOT auto-start playing / generating data — user will start explicitly
-      return;
-    }
-
-    // Check for algorithm actions first (handled locally via Rust command).
-    if (action.startsWith('algo-')) {
-      try {
-        const result = await invoke<string>('run_algorithm', { name: action, params: null });
-        appendLog(`algorithm ${action} => ${result}`);
-      } catch (e) {
-        appendLog(`algorithm ${action} error: ${String(e)}`);
-      }
-      // show logs so the result is visible
-      showView('chart-screen');
-      showChart('logs');
-      enableHeaderControls(false);
-      return;
-    }
-
-    // Non-submenu actions: invoke backend `run_action` and then show the
-    // configured view (or chart/logs fallback).
-    try {
-      const saved = loadSavedBTDevice();
-      const macaddy = (saved && saved.mac) ? saved.mac : "";
-      
-      let params: any = null;
-      if (action === 'wifi-channel-scan') {
-         const band = (document.getElementById('wifiBandSelect') as HTMLSelectElement)?.value || '2.4';
-         const chan = (document.getElementById('wifiChannelSelect') as HTMLSelectElement)?.value || 'all';
-         // ensure chart range matches current band selection
-         if (band === '2.4') setChartRange('channels', 1, 14);
-         else setChartRange('channels', 36, 165);
-         
-         params = { band, channel: (chan === 'all' ? 0 : parseInt(chan)) };
-      }
-      if (action === 'sub-ghz-scanner') {
-         // Set chart range to match the frequency inputs
-         const f1 = parseFloat((document.getElementById('subghzFreqInput1') as HTMLInputElement)?.value || '433');
-         const f2 = parseFloat((document.getElementById('subghzFreqInput2') as HTMLInputElement)?.value || '400');
-         const lo = Math.floor(Math.min(f1, f2));
-         const hi = Math.ceil(Math.max(f1, f2));
-         setChartRange('channels', lo, hi);
-         // clear old data
-         if (channelsChart) {
-           channelsChart.data.datasets.forEach(ds => { ds.data = []; if (Array.isArray(ds.backgroundColor)) (ds.backgroundColor as any[]).length = 0; });
-         }
-      }
-      if (action === 'sub-ghz-recorder') {
-        await clearRecorderSession();
-      }
-      if (action === 'sub-ghz-playback') {
-         updatePlaybackDisplay();
-         checkSnifferDbSize();
-      }
-
-      // Sub-GHz scanner and recorder are controlled by Play/Stop buttons,
-      // so opening these views should not send a generic run_action command.
-      if (action !== 'sub-ghz-scanner' && action !== 'sub-ghz-recorder') {
-        const result = await invoke<string>('run_action', { action, macaddy, params: params ? JSON.stringify(params) : null });
-        appendLog(`run_action(${action}, ${macaddy}) => ${result}`);
-        if (action === 'subghz-test') {
-          showSubghzTestResult(result);
-        }
-        if (action === 'device-status') {
-          // GATT ack only — real JSON comes via BLE notification (handleRadioSignalData)
-          const statusContent = document.getElementById('status-content');
-          if (statusContent) {
-            statusContent.innerHTML = '<p style="color:var(--muted);text-align:center;padding:20px">Waiting for device response…</p>';
-          }
-          showView('status-screen');
-        }
-      } else {
-        appendLog('sub-ghz scanner ready: press Play to start both radios');
-      }
-    } catch (e) {
-      appendLog(`run_action(${action}) failed: ${String(e)}`);
-    }
-
-    // Show mapped view (if any) or default to chart logs
-    if (map && map.view) {
-      showView(map.view);
-      if (map.chart) showChart(map.chart as any);
-      enableHeaderControls(true);
-      // Auto-play for actions that immediately start streaming data (e.g.
-      // wifi-channel-scan sends the BLE command above, so data arrives right away).
-      if (action === 'wifi-channel-scan' || action === 'wifi-scan' || action === 'wifi-scanner'
-          || action === 'ble-scanner' || action === 'nrf-scanner' || action === 'nrf-disruptor') {
-        setPlaying(true);
-      }
-      if (action === 'sub-ghz-scanner') {
-        setPlaying(true);
-      }
-    } else {
-      showView('chart-screen');
-      showChart('logs');
-      enableHeaderControls(true);
-    }
-  }
-
-  // header controls
-  const back = document.getElementById('backBtn') as HTMLButtonElement | null;
-    back?.addEventListener('click', async () => {
-      // if we are exiting wifi channel scan, request stop command
-      if (currentAction === 'wifi-channel-scan') {
-        try {
-          const saved = loadSavedBTDevice();
-          const macaddy = (saved && saved.mac) ? saved.mac : "";
-          await invoke<string>('run_action', { action: 'wifi.scan.stop', macaddy, params: null });
-          appendLog('wifi-channel-scan: sent stop command');
-        } catch (e) {
-          appendLog('wifi-channel-scan stop error: ' + String(e));
-        }
-      }
-      // if we are exiting disruptor, send stop command
-      if (currentAction === 'sub-ghz-disruptor' || currentAction === 'sub-ghz-smart-disruptor') {
-        try {
-          const saved = loadSavedBTDevice();
-          const macaddy = (saved && saved.mac) ? saved.mac : "";
-          const stopCmd = currentAction === 'sub-ghz-smart-disruptor' ? 'subghz.smart.disruptor.stop' : 'subghz.disruptor.stop';
-          await invoke<string>('run_action', { action: stopCmd, macaddy, params: null });
-          disruptorRadio1Active = false;
-          disruptorRadio2Active = false;
-          updateDisruptorBubbles();
-          updateSmartDisruptorBubble();
-          appendLog('disruptor: sent stop command');
-        } catch (e) {
-          appendLog('disruptor stop error: ' + String(e));
-        }
-      }
-      // remove hash from URL without reloading and navigate to main menu
-      history.replaceState({}, '', location.pathname + location.search);
-      currentView = 'main-menu';
-      showView('main-menu');
-      showChart('sensor');
-      enableHeaderControls(false);
-      setPlaying(false);
-    });
-
-  const recBtn = document.getElementById('recordBtn') as HTMLButtonElement | null;
-  recBtn?.addEventListener('click', () => { setRecording(!isRecording); });
-
-  // wire sub‑GHz input controls (no +/- buttons; frequency is adjusted via the rotary dial)
-  const subFreqInput1 = document.getElementById('subghzFreqInput1') as HTMLInputElement | null;
-  const subFreqInput2 = document.getElementById('subghzFreqInput2') as HTMLInputElement | null;
-  // Keyboard arrow keys on frequency inputs still step the value
-  subFreqInput1?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'ArrowUp') { ev.preventDefault(); subFreqInput1.stepUp(); subFreqInput1.dispatchEvent(new Event('change')); }
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); subFreqInput1.stepDown(); subFreqInput1.dispatchEvent(new Event('change')); }
-  });
-  subFreqInput2?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'ArrowUp') { ev.preventDefault(); subFreqInput2.stepUp(); subFreqInput2.dispatchEvent(new Event('change')); }
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); subFreqInput2.stepDown(); subFreqInput2.dispatchEvent(new Event('change')); }
-  });
-
-  // 3. Frequency Coupling Logic (enforce max 33 MHz diff)
-  // Only runs on 'change' (blur / Enter) so we don't spam BLE mid-edit.
-  // NOTE: Input1 = HIGH (top), Input2 = LOW (bottom)
-  const enforceFreqCoupling = (changed: '1'|'2') => {
-    if (!subFreqInput1 || !subFreqInput2) return;
-    let hi = parseFloat(subFreqInput1.value); // Input1 = High
-    let lo = parseFloat(subFreqInput2.value); // Input2 = Low
-    if (isNaN(hi) || isNaN(lo)) return;
-
-    // Enforce: High must always be >= Low
-    if (hi < lo) {
-      const tmp = hi; hi = lo; lo = tmp;
-      subFreqInput1.value = hi.toFixed(1);
-      subFreqInput2.value = lo.toFixed(1);
-    }
-
-    // Enforce max 33 MHz span
-    const MAX_DIFF = 33;
-    if (hi - lo > MAX_DIFF) {
-      if (changed === '1') {
-         // High changed — pull Low up
-         lo = hi - MAX_DIFF;
-         subFreqInput2.value = lo.toFixed(1);
-      } else {
-         // Low changed — pull High down
-         hi = lo + MAX_DIFF;
-         subFreqInput1.value = hi.toFixed(1);
-      }
-    }
-
-    // Update chart range (lo → hi)
-    setChartRange('channels', Math.floor(lo), Math.ceil(hi));
-    configureChannelsChartForAction('sub-ghz-scanner');
-    if (channelsChart && !channelUpdateScheduled) {
-       channelUpdateScheduled = true;
-       setTimeout(() => {
-          channelsChart?.update();
-          channelUpdateScheduled = false;
-       }, 100);
-    }
-
-    // Restart scan (debounced) so device picks up new range
-    if (isPlaying && currentAction === 'sub-ghz-scanner') {
-       if (freqRestartTimer) clearTimeout(freqRestartTimer);
-       freqRestartTimer = setTimeout(() => { setPlaying(false); setTimeout(() => setPlaying(true), 400); }, 500);
-    }
-  };
-  // 'change' fires on blur / Enter — NOT on every keystroke
-  if (subFreqInput1) subFreqInput1.addEventListener('change', () => enforceFreqCoupling('1'));
-  if (subFreqInput2) subFreqInput2.addEventListener('change', () => enforceFreqCoupling('2'));
-
-  // --- Spectrum Analyzer Rotary Dial (left side of channels chart) ---
-  // A smooth draggable/scrollable rotary dial that shifts BOTH high and low
-  // frequency at the same rate (±1 MHz per 30° of rotation).
-  const dialWheel = document.getElementById('spectrumDialWheel') as HTMLElement | null;
-  const dialHighVal = document.getElementById('dialHighVal')  as HTMLElement | null;
-  const dialLowVal  = document.getElementById('dialLowVal')   as HTMLElement | null;
-  const dialSvg     = document.getElementById('rotaryDial')    as SVGElement | null;
-  const dialIndicator = document.getElementById('dialIndicator') as SVGElement | null;
-  const DIAL_STEP = 1.0; // MHz per notch
-  const DIAL_DEG_PER_STEP = 20; // degrees per MHz step — 3× more responsive than before
-  let dialAngle = 0;      // absolute cumulative angle (volume-knob, never resets)
-  let dialAccum = 0;      // sub-step accumulator in degrees
-  let dialDragging = false;
-  let dialLastY = 0;
-
-  function syncDialToInputs() {
-    if (dialHighVal && subFreqInput1) dialHighVal.textContent = parseFloat(subFreqInput1.value).toFixed(1);
-    if (dialLowVal  && subFreqInput2) dialLowVal.textContent  = parseFloat(subFreqInput2.value).toFixed(1);
-  }
-
-  // Shift BOTH high and low by the same delta so the window slides uniformly
-  function dialShiftBoth(deltaMHz: number) {
-    if (!subFreqInput1 || !subFreqInput2) return;
-    let hi = parseFloat(subFreqInput1.value) || 433;
-    let lo = parseFloat(subFreqInput2.value) || 400;
-    hi = Math.max(300, Math.min(1000, hi + deltaMHz));
-    lo = Math.max(300, Math.min(1000, lo + deltaMHz));
-    subFreqInput1.value = hi.toFixed(1);
-    subFreqInput2.value = lo.toFixed(1);
-    subFreqInput1.dispatchEvent(new Event('change'));
-    syncDialToInputs();
-  }
-
-  function updateDialVisual() {
-    if (dialIndicator) {
-      // Use absolute angle (volume-knob style — never resets to center)
-      const vis = ((dialAngle % 360) + 360) % 360;
-      dialIndicator.setAttribute('transform', `rotate(${vis},40,40)`);
-    }
-  }
-
-  // Mouse / touch drag on the SVG dial
-  function dialPointerDown(ev: PointerEvent) {
-    dialDragging = true;
-    dialLastY = ev.clientY;
-    if (dialSvg) dialSvg.style.cursor = 'grabbing';
-    (ev.target as Element)?.setPointerCapture?.(ev.pointerId);
-    ev.preventDefault();
-  }
-  function dialPointerMove(ev: PointerEvent) {
-    if (!dialDragging) return;
-    const dy = dialLastY - ev.clientY; // positive = drag up = increase freq
-    dialLastY = ev.clientY;
-    const delta = dy * 1.5; // 1.5° per pixel — responsive for touch
-    dialAngle += delta;
-    dialAccum += delta;
-    updateDialVisual();
-    // Accumulate rotation and emit a step every DIAL_DEG_PER_STEP degrees
-    const steps = Math.trunc(dialAccum / DIAL_DEG_PER_STEP);
-    if (steps !== 0) {
-      dialAccum -= steps * DIAL_DEG_PER_STEP;
-      dialShiftBoth(steps * DIAL_STEP);
-    }
-    ev.preventDefault();
-  }
-  function dialPointerUp(_ev: PointerEvent) {
-    dialDragging = false;
-    if (dialSvg) dialSvg.style.cursor = 'grab';
-  }
-
-  dialSvg?.addEventListener('pointerdown', dialPointerDown);
-  window.addEventListener('pointermove', dialPointerMove);
-  window.addEventListener('pointerup', dialPointerUp);
-
-  // Scroll wheel on the dial area shifts both freqs
-  dialWheel?.addEventListener('wheel', (ev) => {
-    ev.preventDefault();
-    const dir = (ev.deltaY < 0 ? 1 : -1);
-    dialAngle += dir * DIAL_DEG_PER_STEP;
-    updateDialVisual();
-    dialShiftBoth(dir * DIAL_STEP);
-  }, { passive: false });
-
-  // Keep dial in sync when header inputs change externally
-  if (subFreqInput1) subFreqInput1.addEventListener('change', syncDialToInputs);
-  if (subFreqInput2) subFreqInput2.addEventListener('change', syncDialToInputs);
-
-  // Toggle dial visibility alongside header controls
-  setInterval(() => {
-    if (!dialWheel) return;
-    dialWheel.style.display = (currentView === 'chart-screen' && currentAction === 'sub-ghz-scanner') ? 'flex' : 'none';
-  }, 200);
-
-  // initial sync
-  syncDialToInputs();
-
-  // modality change listener for LoRa enforcement & defaults
-  const mod1el = document.getElementById('subghzModSelect1') as HTMLSelectElement | null;
-  const mod2el = document.getElementById('subghzModSelect2') as HTMLSelectElement | null;
-  // Default modulation profile for scanner start: radio-1 OOK, radio-2 2-FSK.
-  if (mod1el && !mod1el.value) mod1el.value = 'OOK';
-  if (mod2el && mod2el.value === 'OOK') mod2el.value = '2-FSK';
-  // helper that also notifies the device of changes via BLE
-  async function notifyModulationChange(idx: number, value: string) {
-    const macaddy = loadSavedBTDevice()?.mac || '';
-    if (!macaddy) return;
-
-    const wasScanning = isPlaying && currentAction === 'sub-ghz-scanner';
-
-    // If we were scanning, pause so the radio isn't mid-sweep when we change mod.
-    if (wasScanning) {
-      appendLog('[sub-ghz] pausing scan to change modulation');
-      setPlaying(false);
-      // give device time to settle
-      await new Promise(r => setTimeout(r, 700));
-    }
-
-    // Send the modulation change command
-    const action = idx === 1 ? 'subghz.set.mod.one' : 'subghz.set.mod.two';
-    try {
-      await invoke<string>('run_action', { action, macaddy, params: JSON.stringify({ modulation: value }) });
-      appendLog(`[sub-ghz] sent ${action} modulation=${value}`);
-    } catch (e) {
-      error(`[sub-ghz] failed to send ${action}: ${String(e)}`);
-    }
-
-    // If we paused earlier, resume the scan now that modulation change is done
-    if (wasScanning) {
-      appendLog('[sub-ghz] resuming scan with updated modulation');
-      await new Promise(r => setTimeout(r, 700));
-      setPlaying(true);
-    }
-  }
-  function updateModState() {
-    const m1 = mod1el?.value || '';
-    const m2 = mod2el?.value || '';
-    const loRa = m1.toLowerCase() === 'lora' || m2.toLowerCase() === 'lora';
-    if (loRa) {
-      if (mod1el) mod1el.value = 'LoRa';
-      if (mod2el) { mod2el.value = 'LoRa'; mod2el.disabled = true; }
-      if (subFreqInput1) subFreqInput1.value = '933.0';
-      if (subFreqInput2) subFreqInput2.value = '900.0';
-    } else {
-      if (mod2el) mod2el.disabled = false;
-      if (subFreqInput1 && parseFloat(subFreqInput1.value) > 900) subFreqInput1.value = '433.0';
-      if (subFreqInput2 && parseFloat(subFreqInput2.value) > 900) subFreqInput2.value = '400.0';
-    }
-    // Sync the rotary dial display with the updated frequency inputs
-    syncDialToInputs();
-  }
-  mod1el?.addEventListener('change', () => {
-    // Only apply LoRa enforcement if explicit LoRa selection
-    const val = mod1el?.value || '';
-    if (val === 'LoRa') updateModState(); 
-    notifyModulationChange(1, val);
-  });
-  mod2el?.addEventListener('change', () => {
-    const val = mod2el?.value || '';
-    if (val === 'LoRa') updateModState();
-    notifyModulationChange(2, val);
-  });
-  // enforce any initial constraints/defaults
-  updateModState();
-
-  // Wire play/stop header buttons to toggle playing state
-  const playBtn = document.getElementById('playBtn') as HTMLButtonElement | null;
-  const stopBtn = document.getElementById('stopBtn') as HTMLButtonElement | null;
-  playBtn?.addEventListener('click', () => {
-    if (playBtn) { playBtn.disabled = true; setTimeout(() => { playBtn.disabled = false; }, 1500); }
-    setPlaying(true);
-  });
-  stopBtn?.addEventListener('click', () => {
-    if (stopBtn) { stopBtn.disabled = true; setTimeout(() => { stopBtn.disabled = false; }, 1500); }
-    setPlaying(false);
-  });
-
-  window.onpopstate = (ev) => {
-    const state = ev.state as any;
-    if (!state || !state.view) { currentView = 'main-menu'; showView('main-menu'); showChart('sensor'); enableHeaderControls(false); setPlaying(false); return; }
-    currentView = state.view;
-    showView(state.view);
-    enableHeaderControls(state.view !== 'main-menu');
-    setPlaying(state.view !== 'main-menu');
-  };
-
-  // keep original sensor + cell-scan listeners (reuse existing Tauri events)
-  await listen<any>('sensor-update', (event) => {
-    if (!isPlaying) return; // respect pause
-    const data = event.payload as {x:number;y:number;z:number;timestamp:number};
-    if (!sensorChart) return;
-    try {
-      sensorChart.data.labels?.push(new Date(data.timestamp).toLocaleTimeString());
-      (sensorChart.data.datasets[0].data as any[]).push(data.x);
-      (sensorChart.data.datasets[1].data as any[]).push(data.y);
-      (sensorChart.data.datasets[2].data as any[]).push(data.z);
-      if (sensorChart.data.labels && sensorChart.data.labels.length > MAX_DATA_POINTS) {
-        sensorChart.data.labels.shift();
-        sensorChart.data.datasets.forEach(d => d.data.shift());
-      }
-      sensorChart.update();
-    } catch (err) { error('sensor-update chart update failed: '+String(err)); appendLog('sensor chart error: '+String(err)); }
-    if (isRecording) recordedEvents.push({type:'sensor-update', payload: data, ts: Date.now()});
-  });
-  info('setup: sensor-update listener registered');
-
-  await listen<any>('cell-scan-result', (event) => {
-    if (!isPlaying) return; // respect pause
-    const r = event.payload as {mcc:number;mnc:number;cid:number;signal_dbm:number;timestamp:number};
-    const line = `[CID=${r.cid} mcc=${r.mcc} mnc=${r.mnc} rssi=${r.signal_dbm}dBm]`;
-    appendLog(line);
-    if (isRecording) recordedEvents.push({type:'cell-scan-result', payload: r, ts: Date.now()});
-  });
-  info('setup: cell-scan-result listener registered');
-
-  // ---- Decode helpers for PROTO:base64 payloads ----
-  function decodeProtoPayload(raw: string): any | null {
-    // raw is the string from the CustomEvent detail — either JSON, PROTO:base64,
-    // or a plain base64 string.
-    if (typeof raw !== 'string') return raw; // already an object
-    const trimmed = raw.trim();
-    if (trimmed.startsWith('{')) {
-      try { return JSON.parse(trimmed); } catch { return null; }
-    }
-    let b64 = trimmed;
-    if (trimmed.startsWith('PROTO:')) b64 = trimmed.slice(6);
-    let bytes: Uint8Array;
-    try {
-      const bin = atob(b64);
-      bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    } catch { return null; }
-    // strip optional 0xAA55 + u16 length framing
-    let cursor = 0;
-    if (bytes.length >= 4 && bytes[0] === 0xAA && bytes[1] === 0x55) {
-      cursor = 4;
-    }
-    // minimal protobuf varint parser
-    const obj: any = {};
-    let i = cursor;
-    function readVarint(): number {
-      let val = 0, shift = 0;
-      while (i < bytes.length) {
-        const b = bytes[i++];
-        val |= (b & 0x7F) << shift;
-        if ((b & 0x80) === 0) break;
-        shift += 7;
-      }
-      return val >>> 0; // unsigned
-    }
-    // flag to detect whether this appears to be the status struct
-    let statusMsg = false;
-    while (i < bytes.length) {
-      const tag = readVarint();
-      const field = tag >>> 3;
-      const wire = tag & 0x7;
-      if (wire === 0) { // varint
-        const val = readVarint();
-        // check for known status fields first (they share field numbers with
-        // radio messages, so we detect by presence of multiple of them or
-        // values that clearly don't match the radio semantics).
-        if (field === 1 && (val === 0 || val === 1)) {
-          // could be timestamp or is_scanning; defer decision until later
-          obj.is_scanning = Boolean(val);
-          statusMsg = true;
-        } else if (field === 2) {
-          if (statusMsg) {
-            obj.battery_percent = val;
-          } else {
-            obj.module = val;
-          }
-        } else if (field === 3) {
-          obj.cc1101_1_connected = Boolean(val);
-          statusMsg = true;
-        } else if (field === 4) {
-          if (statusMsg) {
-            obj.cc1101_2_connected = Boolean(val);
-          } else {
-            // ZigZag-decode RSSI (sint) encoded as varint by firmware
-            obj.rssi = ((val >>> 1) ^ -(val & 1));
-          }
-        } else if (field === 5) { obj.lora_connected = Boolean(val); statusMsg = true; }
-        else if (field === 6) { obj.nfc_connected = Boolean(val); statusMsg = true; }
-        else if (field === 7) { obj.wifi_connected = Boolean(val); statusMsg = true; }
-        else if (field === 8) { obj.bluetooth_connected = Boolean(val); statusMsg = true; }
-        else if (field === 9) { obj.ir_connected = Boolean(val); statusMsg = true; }
-        else if (field === 10) { obj.serial_connected = Boolean(val); statusMsg = true; }
-        else {
-          // unknown varint field; skip or store generically
-          obj[`f${field}`] = val;
-        }
-      } else if (wire === 5) { // 32-bit fixed
-        if (i + 4 <= bytes.length) {
-          const dv = new DataView(bytes.buffer, bytes.byteOffset + i, 4);
-          const f = dv.getFloat32(0, true); // little-endian
-          i += 4;
-          if (field === 3 && !statusMsg) obj.frequency_mhz = f;
-          else obj[`f${field}_32`] = f;
-        } else break;
-      } else if (wire === 2) { // length-delimited
-        const len = readVarint();
-        if (i + len <= bytes.length) {
-          const slice = bytes.slice(i, i + len);
-          i += len;
-          if (field === 5 && !statusMsg) {
-            obj.payload = btoa(String.fromCharCode(...slice));
-          } else if (field === 6 && !statusMsg) {
-            obj.extra = new TextDecoder().decode(slice);
-          } else {
-            // unknown string field
-            obj[`f${field}_str`] = new TextDecoder().decode(slice);
-          }
-        } else break;
-      } else {
-        break; // unknown wire type
-      }
-    }
-    // if all we parsed were status fields, return that object
-    if (statusMsg && Object.keys(obj).length > 0) {
-      return obj;
-    }
-    return (Object.keys(obj).length > 0) ? obj : null;
-  }
-
-
-// BLE Advertising Channels: 37, 38, 39 are primary. Data channels 0-36.
-// LE scanners typically hop all 3 advertising channels.
-function getBleChannel(freq: number): number | null {
-  // Approximate frequency to channel mapping for BLE
-  // 2402 -> 37, 2426 -> 38, 2480 -> 39 (Advertising)
-  // Data channels are 2404-2478
-  if (freq === 2402) return 37;
-  if (freq === 2426) return 38;
-  if (freq === 2480) return 39;
-  if (freq >= 2404 && freq <= 2478) {
-      return Math.round((freq - 2404) / 2); // Channels 0-36
-  }
-  return null;
-}
-
-  // helper: display a status object in the newly added status screen
-  function showStatusObject(st: any) {
-    // If this was triggered by the sub-ghz submenu radio check, show a
-    // popup alert about disconnected radios instead of navigating away.
-    if (pendingRadioCheck) {
-      pendingRadioCheck = false;
-      const r1 = st.cc1101_1_connected;
-      const r2 = st.cc1101_2_connected;
-      const msgs: string[] = [];
-      if (r1 === false) msgs.push('CC1101 Radio 1 (module 0) is DISCONNECTED');
-      if (r2 === false) msgs.push('CC1101 Radio 2 (module 1) is DISCONNECTED');
-      if (msgs.length > 0) {
-        showRadioAlert(msgs);
-      } else {
-        appendLog('[sub-ghz] Both CC1101 radios connected');
-      }
-      // Don't navigate to status screen — stay on sub-ghz submenu
-      return;
-    }
-
-    const content = document.getElementById('status-content');
-    if (!content) return;
-    // clear previous
-    content.innerHTML = '';
-    const addItem = (label: string, val: any) => {
-      const div = document.createElement('div');
-      div.style.minWidth = '120px';
-      div.style.padding = '8px';
-      div.style.background = 'var(--bg-panel)';
-      div.style.border = '1px solid rgba(255,255,255,0.05)';
-      div.style.borderRadius = '8px';
-      div.style.fontSize = '14px';
-      div.textContent = `${label}: ${val}`;
-      content.appendChild(div);
-    };
-    if (st.is_scanning !== undefined) addItem('Scanning', st.is_scanning ? 'yes' : 'no');
-    if (st.battery_percent !== undefined) addItem('Battery', st.battery_percent + '%');
-    if (st.cc1101_1_connected !== undefined) addItem('Radio1', st.cc1101_1_connected ? 'connected' : 'off');
-    if (st.cc1101_2_connected !== undefined) addItem('Radio2', st.cc1101_2_connected ? 'connected' : 'off');
-    if (st.lora_connected !== undefined) addItem('LoRa', st.lora_connected ? 'yes' : 'no');
-    if (st.nfc_connected !== undefined) addItem('NFC', st.nfc_connected ? 'yes' : 'no');
-    if (st.wifi_connected !== undefined) addItem('Wi-Fi', st.wifi_connected ? 'yes' : 'no');
-    if (st.bluetooth_connected !== undefined) addItem('Bluetooth', st.bluetooth_connected ? 'yes' : 'no');
-    if (st.ir_connected !== undefined) addItem('IR', st.ir_connected ? 'yes' : 'no');
-    if (st.serial_connected !== undefined) addItem('Serial', st.serial_connected ? 'yes' : 'no');
-    // switch view to status screen
-    showView('status-screen');
-    showChart('logs');
-    enableHeaderControls(true);
-  }
-
-  // Unified handler for radio signal data – works whether data arrives via
-  // the Tauri event bus or the window CustomEvent from handleRadioNotification.
-  function handleRadioSignalData(raw: any) {
-    console.debug('[radio] raw payload', raw);
-
-    // WiFi capture (Wireshark) data — route to dedicated handler
-    let r0 = raw;
-    if (typeof r0 === 'string') { try { r0 = JSON.parse(r0); } catch {} }
-    if (r0 && r0.wifi_capture) {
-      if ((window as any).__handleWifiCapture) (window as any).__handleWifiCapture(r0);
-      return;
-    }
-
-    // ── Sniffer packet — captured by CC1101/LoRa packet sniffer ──
-    if (r0 && r0.sniffer_packet) {
-      const sp = r0.sniffer_packet;
-      const entry: SnifferSessionPacketInput = {
-        timestamp_ms: Date.now(), // Use phone's real time
-        freq: sp.freq || 0,
-        mod_name: sp.mod || '',
-        rssi: sp.rssi || 0,
-        len: sp.len || 0,
-        data: sp.data || '',
-        module: sp.module ?? 0
-      };
-      if (currentAction === 'sub-ghz-recorder' && isPlaying) {
-        recorderPendingEntries.push(entry);
-        scheduleRecorderFlush();
-      }
-      return;
-    }
-
-    const processSignal = (s: any) => {
-      const ts = s.timestamp_ms ? new Date(s.timestamp_ms) : new Date();
-      appendLog(`[RADIO] ${s.frequency_mhz ?? '?'} MHz rssi=${s.rssi ?? '?'} ${s.extra ? '('+s.extra+')' : ''}`);
-      if (signalChart && typeof s.rssi === 'number') {
-        signalChart.data.labels = signalChart.data.labels || [];
-        signalChart.data.labels.push(ts.toLocaleTimeString());
-        (signalChart.data.datasets[0].data as any[]).push(s.rssi);
-        if (signalChart.data.labels.length > MAX_DATA_POINTS) {
-          signalChart.data.labels.shift();
-          signalChart.data.datasets.forEach(d => d.data.shift());
-        }
-        signalChart.update();
-      }
-      // For channel analysis we push scatter points with X=Channel, Y=strength/count
-      if (channelsChart && typeof s.frequency_mhz === 'number' && s.frequency_mhz > 0) {
-        try {
-          // Sub-GHz: route CC1101_1 (module 0) to dataset 0 (purple) and CC1101_2 (module 1)
-          // to dataset 1 (red) so both radios are independently visible on the spectrum chart.
-          // Other modes (WiFi, BLE) always use dataset 0.
-          const dsIdx = (currentAction === 'sub-ghz-scanner' && s.module === 1) ? 1 : 0;
-          const ds = channelsChart.data.datasets[dsIdx];
-          if (!ds) return;
-
-          // Determine mode based on active action to decide how to process
-          let channel: number | null = null;
-          let isBle = false;
-
-          // console.debug('[chart] processing signal:', s.module, s.frequency_mhz);
-
-          if (currentAction === 'wifi-channel-scan' || s.module === 4 /* WIFI */) {
-             const mhz = Number(s.frequency_mhz);
-             channel = getChannelFromFreq(mhz);
-             if (channel === null) {
-               // console.debug('[wifi] dropping unmapped freq', s.frequency_mhz);
-               return;
-             }
-             // console.debug('[wifi] mapped freq', s.frequency_mhz, 'to channel', channel);
-          } else if (currentAction === 'ble-scanner' || s.module === 5 /* BT */) {
-             channel = getBleChannel(s.frequency_mhz);
-             isBle = true;
-             if (channel === null && s.frequency_mhz === 0 && s.extra) {
-               // If no freq but we have extra data (name/mac), maybe just show as channel 0?
-               // Or skip. Skipping for now.
-               return; 
-             }
-          } else {
-             // Fallback (non-wifi/ble) – number may be used directly
-             channel = s.frequency_mhz; 
-          }
-
-          if (channel === null) return; // catch any leftover nulls
-
-          // If in Wi-Fi scan mode, perform active filtering based on header selections
-          if (currentAction === 'wifi-channel-scan') {
-             const bandSel = (document.getElementById('wifiBandSelect') as HTMLSelectElement)?.value || '2.4';
-             const chanSel = (document.getElementById('wifiChannelSelect') as HTMLSelectElement)?.value || 'all';
-
-             // Band filtering
-             const is24 = (channel >= 1 && channel <= 14);
-             const is5 = (channel >= 36);
-             if (bandSel === '2.4' && !is24) return;
-             if (bandSel === '5' && !is5) return;
-
-             // Channel filtering
-             if (chanSel !== 'all' && parseInt(chanSel) !== channel) return;
-          }
-
-          // Bar chart: x=Channel, y=Signal Strength (RSSI)
-          // SSID stored in `ssid` property for tooltip
-          // Use RSSI directly for Y-axis since chart range is -100 to 0
-          // convert RSSI (-100..0) to positive strength 0..100
-          let strength = (s.rssi !== undefined && s.rssi !== null) ? Math.round(100 + s.rssi) : 0;
-          if (strength < 0) strength = 0;
-          if (strength > 100) strength = 100;
-          // Build label: <extra> [payload-as-string]
-          let payloadStr = '';
-          if (s.payload) {
-            try {
-              if (typeof s.payload === 'string') {
-                const bin = atob(s.payload);
-                const arr = new Uint8Array(bin.length);
-                for (let ii = 0; ii < bin.length; ii++) arr[ii] = bin.charCodeAt(ii);
-                payloadStr = new TextDecoder().decode(arr);
-              } else if (Array.isArray(s.payload)) {
-                const arr = new Uint8Array(s.payload.length);
-                for (let ii = 0; ii < s.payload.length; ii++) arr[ii] = s.payload[ii];
-                payloadStr = new TextDecoder().decode(arr);
-              }
-            } catch (e) {
-              // if decoding fails just keep the raw payload string
-              payloadStr = String(s.payload);
-            }
-          }
-
-          const ssid = `${s.extra || 'Unknown'} ${payloadStr ? '['+payloadStr+']' : ''}`;
-
-          let mod = 'Unknown';
-          if (currentAction === 'sub-ghz-scanner') {
-             const m1 = (document.getElementById('subghzModSelect1') as HTMLSelectElement)?.value || 'OOK';
-             const m2 = (document.getElementById('subghzModSelect2') as HTMLSelectElement)?.value || '2-FSK';
-             if (s.module === 0) mod = m1;
-             else if (s.module === 1) mod = m2;
-          }
-          let dataLen = 0;
-          if (typeof s.payload === 'string') {
-             try { dataLen = atob(s.payload).length; } catch { dataLen = s.payload.length; }
-          } else if (Array.isArray(s.payload)) {
-             dataLen = s.payload.length;
-          }
-
-          console.debug('[chart] updating channel', channel, 'with ssid', ssid, 'strength', strength);
-
-          const isWifiScanSignal = currentAction === 'wifi-channel-scan' || s.module === 4;
-
-          // Wi-Fi scans can produce many APs on the same numeric channel. On a
-          // linear bar chart, duplicate x values can collapse bar width to zero.
-          // Keep one visible bar per channel using the strongest observed AP.
-          const dataArr = ds.data as any[];
-          const existingIdx = isWifiScanSignal
-            ? dataArr.findIndex(d => d.x === channel)
-            : dataArr.findIndex(d => d.x === channel && d.ssid === ssid);
-          // choose color based on module (0=CC1101_1 purple,1=CC1101_2 red,2=LORA cyan)
-          let barColor = '#DC2626';
-          if (s.module === 0) barColor = '#8C00FF';
-          else if (s.module === 1) barColor = '#DC2626';
-          else if (s.module === 2) barColor = '#00BCD4';
-
-          if (existingIdx >= 0) {
-             const existing = dataArr[existingIdx] as any;
-             if (isWifiScanSignal) {
-               if (strength >= (existing.y ?? 0)) {
-                 existing.y = strength;
-                 existing.ssid = ssid;
-                 existing.module = s.module;
-               }
-             } else {
-               existing.y = strength;
-               existing.ssid = ssid;
-             }
-             existing.modulation = mod;
-             existing.dataLen = dataLen;
-             // update color as well
-             const bc = ds.backgroundColor as any[];
-             if (bc && bc.length > existingIdx) bc[existingIdx] = barColor;
-          } else {
-             dataArr.push({ x: channel, y: strength, ssid: ssid, module: s.module, modulation: mod, dataLen: dataLen });
-             // append color slot
-             const bc = ds.backgroundColor as any[];
-             if (bc) bc.push(barColor);
-          }
-
-          // keep reasonable history? No, for bar chart we want current snapshot.
-          // Maybe clear old ones?
-          // We can remove items that haven't been updated recently if we tracked timestamp.
-          // for most scans we never trim; only trim if not doing a sub-ghz sweep so
-          // the UI doesn't grow without bound when scanning Wi‑Fi/other large
-          // ranges.
-          if (!currentAction?.startsWith('sub-ghz') && dataArr.length > 200) {
-             // remove oldest entry to limit memory usage
-             dataArr.shift();
-          }
-          if (!channelUpdateScheduled) {
-             channelUpdateScheduled = true;
-             setTimeout(() => {
-               channelsChart?.update();
-               channelUpdateScheduled = false;
-             }, 100);
-          }
-        } catch (e) { error('channelsChart update failed: '+String(e)); }
-      }
-      if (isRecording) recordedEvents.push({ type: 'radio-signal', payload: s, ts: Date.now() });
-
-      // Log to external services (PostgreSQL + MQTT) when connected
-      if (isPlaying && typeof s.frequency_mhz === 'number') {
-        const payloadStr = typeof s.payload === 'string' ? s.payload : '';
-        if (currentAction === 'wifi-channel-scan' || s.module === 4) {
-          logSignalToExternal('wifi', {
-            frequency_mhz: s.frequency_mhz,
-            channel: channel ?? 0,
-            rssi: s.rssi ?? 0,
-            ssid: s.extra || 'Unknown',
-            extra: s.extra || '',
-            payload_b64: payloadStr,
-          });
-        } else if (currentAction === 'ble-scanner' || s.module === 5) {
-          logSignalToExternal('bluetooth', {
-            frequency_mhz: s.frequency_mhz,
-            channel: getBleChannel(s.frequency_mhz) ?? 0,
-            rssi: s.rssi ?? 0,
-            device_name: s.extra || 'Unknown',
-            extra: s.extra || '',
-            payload_b64: payloadStr,
-          });
-        } else {
-          // Sub-GHz (CC1101 / LoRa)
-          const m1 = (document.getElementById('subghzModSelect1') as HTMLSelectElement | null)?.value || 'OOK';
-          const m2 = (document.getElementById('subghzModSelect2') as HTMLSelectElement | null)?.value || '2-FSK';
-          const mod = (s.module === 0) ? m1 : (s.module === 1) ? m2 : 'LoRa';
-          let dataLen = 0;
-          if (typeof s.payload === 'string') { try { dataLen = atob(s.payload).length; } catch { dataLen = s.payload.length / 2; } }
-          else if (Array.isArray(s.payload)) { dataLen = s.payload.length; }
-          logSignalToExternal('subghz', {
-            frequency_mhz: s.frequency_mhz,
-            modulation: mod,
-            rssi: s.rssi ?? 0,
-            data_length: dataLen,
-            raw_data: payloadStr,
-            module_id: s.module ?? 0,
-          });
-        }
-      }
-    };
-
-    // `raw` may be a string (PROTO:base64 or JSON), an already-parsed object,
-    // or a batch wrapper.
-    let r: any = raw;
-    if (typeof raw === 'string') {
-      r = decodeProtoPayload(raw);
-      console.debug('[radio] decoded payload', r);
-      if (!r) {
-        appendLog(`[RADIO] undecoded payload (${raw.length} chars)`);
         return;
       }
-    }
-    // if this looks like a status struct, show it and bail out
-    if (r && (r.battery_percent !== undefined || r.is_scanning !== undefined)) {
-      showStatusObject(r);
-      return;
-    }
-    // if this is a sub-ghz test result, route to test display
-    if (r && r.subghz_test) {
-      showSubghzTestResult(r);
-      return;
-    }
-    // if this is a device status result, route to status display
-    if (r && r.device_status) {
-      showDeviceStatus(r);
-      return;
-    }
-    // if this is a disruptor status response, update bubbles
-    if (r && r.disruptor_status) {
-      const ds = r.disruptor_status;
-      if (ds.radio1 !== undefined) disruptorRadio1Active = !!ds.radio1;
-      if (ds.radio2 !== undefined) disruptorRadio2Active = !!ds.radio2;
-      // Check TX verification results (sent after first-pass radio test)
-      if (ds.radio1_tx_ok === false || ds.radio2_tx_ok === false) {
-        const failedRadios: string[] = [];
-        if (ds.radio1_tx_ok === false) failedRadios.push('Radio 1');
-        if (ds.radio2_tx_ok === false) failedRadios.push('Radio 2');
-        const failMsg = failedRadios.join(' & ') + ' TX verification FAILED — not transmitting';
-        appendLog('[Disruptor] ' + failMsg);
-        showRadioAlert([failMsg + '. Check SPI wiring and CC1101 modules.']);
-        disruptorRadio1Active = false;
-        disruptorRadio2Active = false;
-      }
-      updateDisruptorBubbles();
-      return;
-    }
-    // if this is a smart disruptor status response, update bubble + chart + status text
-    if (r && r.smart_disruptor_status) {
-      const ds = r.smart_disruptor_status;
-      smartDisruptorActive = !!ds.active;
-      updateSmartDisruptorBubble();
-      // Update the on-screen status line
-      const sdStatus = document.getElementById('smart-disruptor-status');
-      if (sdStatus) {
-        if (!ds.active && ds.tx_verified === false) {
-          sdStatus.textContent = 'TX verification FAILED — check radios';
-          sdStatus.className = 'error';
-        } else if (ds.phase === 'scanning') {
-          const det = ds.detected ?? 0;
-          sdStatus.textContent = det > 0
-            ? `Scanning… (${det} signal${det > 1 ? 's' : ''} found)`
-            : 'Scanning — no signals above RSSI floor yet…';
-          sdStatus.className = 'info';
-        } else if (ds.phase === 'disrupting') {
-          const bf = ds.best_freq ? Number(ds.best_freq).toFixed(2) : '?';
-          const br = ds.best_rssi ?? '';
-          sdStatus.textContent = `Disrupting ${bf} MHz (RSSI ${br})`;
-          sdStatus.className = 'info';
-        } else if (ds.active) {
-          sdStatus.textContent = 'Running…';
-          sdStatus.className = 'info';
-        }
-      }
-      // Update spectrum chart if data present
-      if (ds.spectrum && Array.isArray(ds.spectrum) && smartDisruptorChart) {
-        smartDisruptorChart.data.labels = ds.spectrum.map((p: any) => p.freq?.toFixed(2));
-        smartDisruptorChart.data.datasets[0].data = ds.spectrum.map((p: any) => p.rssi);
-        smartDisruptorChart.update('none');
-      }
-      return;
-    }
-    if (r && r.type === 'radio-batch' && Array.isArray(r.signals)) {
-      // Feed smart disruptor chart if active
-      if (smartDisruptorActive && smartDisruptorChart) {
-        for (const s of r.signals) {
-          if (typeof s.frequency_mhz === 'number' && s.frequency_mhz > 0) {
-            const freqLabel = s.frequency_mhz.toFixed(2);
-            const labels = smartDisruptorChart.data.labels as string[];
-            const dataArr = smartDisruptorChart.data.datasets[0].data as number[];
-            const bgArr = smartDisruptorChart.data.datasets[0].backgroundColor as string[];
-            const bdArr = smartDisruptorChart.data.datasets[0].borderColor as string[];
-            const idx = labels.indexOf(freqLabel);
-            // Color: module 0 (CC1101_1) = purple (TX), module 1 (CC1101_2) = green (monitor)
-            const fillColor = s.module === 0 ? 'rgba(140,0,255,0.7)' : 'rgba(0,255,128,0.5)';
-            const edgeColor = s.module === 0 ? '#8c00ff' : '#00ff80';
-            if (idx >= 0) {
-              dataArr[idx] = s.rssi;
-              if (bgArr) bgArr[idx] = fillColor;
-              if (bdArr) bdArr[idx] = edgeColor;
-            } else {
-              // Insert in sorted order by frequency
-              let insertAt = labels.length;
-              for (let i = 0; i < labels.length; i++) {
-                if (parseFloat(labels[i]) > s.frequency_mhz) { insertAt = i; break; }
-              }
-              labels.splice(insertAt, 0, freqLabel);
-              dataArr.splice(insertAt, 0, s.rssi);
-              if (bgArr) bgArr.splice(insertAt, 0, fillColor);
-              if (bdArr) bdArr.splice(insertAt, 0, edgeColor);
-            }
-          }
-        }
-        smartDisruptorChart.update('none');
-      }
-      for (const s of r.signals) {
-        processSignal(s);
-        try { invoke('bt_listener_append', { payload: JSON.stringify(s) }).catch(() => {}); } catch {}
-      }
-    } else {
-      processSignal(r);
-      try { invoke('bt_listener_append', { payload: JSON.stringify(r) }).catch(() => {}); } catch {}
-    }
-  }
-
-  // Listen on the Tauri event bus (emitted from Rust backend)
-  await listen<any>('radio-signal', (event) => {
-    packetCounter++;
-    const p = event.payload;
-    if (!isPlaying && !(p && typeof p === 'object' && (p.subghz_test || p.disruptor_status || p.smart_disruptor_status || p.device_status || p.type === 'radio-batch' || p.wifi_capture || p.sniffer_packet)) && !smartDisruptorActive) return;
-    try {
-      handleRadioSignalData(p);
-    } catch (err) { error('radio-signal (tauri) error: '+String(err)); }
-  });
-
-  // Listen on window CustomEvents (dispatched by handleRadioNotification in
-  // MainActivity.kt via evaluateJavascript). This is the primary path on
-  // Android when BLE notifications arrive.
-  window.addEventListener('radio-signal', (ev: Event) => {
-    packetCounter++;
-    const detail = (ev as CustomEvent).detail;
-    if (!isPlaying) {
-      let parsed = detail;
-      if (typeof detail === 'string' && detail.trimStart().startsWith('{')) {
-        try { parsed = JSON.parse(detail); } catch {}
-      }
-      if (!(parsed && typeof parsed === 'object' && (parsed.subghz_test || parsed.disruptor_status || parsed.smart_disruptor_status || parsed.device_status || parsed.type === 'radio-batch' || parsed.wifi_capture || parsed.sniffer_packet)) && !smartDisruptorActive) return;
-    }
-    try {
-      handleRadioSignalData(detail);
-    } catch (err) { error('radio-signal (window) error: '+String(err)); }
-  });
-  info('setup: radio-signal listener registered');
-
-  // header cell-scan button removed (cell scan is now a main-menu item)
-  // (legacy header button listener intentionally removed)
-
-  // permissions / device picker button — open the device-picker modal
-  const reqBtn = document.getElementById('requestPermsBtn') as HTMLButtonElement | null;
-  reqBtn?.addEventListener('click', () => {
-    info('Request Permissions / Choose Device button clicked');
-    showDevicePicker().catch(e => error(String(e)));
-  });
-
-  // permissions-result listeners (keep compatibility)
-  await listen<any>('permissions-result', (event) => {
-    appendLog('permissions-result: ' + JSON.stringify(event.payload));
-  });
-  window.addEventListener('permissions-result', (ev:Event) => { appendLog('permissions-result: ' + JSON.stringify((ev as CustomEvent).detail)); });
-
-  // Device picker modal buttons
-  document.getElementById('refreshDeviceBtn')?.addEventListener('click', () => { refreshDeviceList().catch(e => error(String(e))); });
-  document.getElementById('cancelDeviceBtn')?.addEventListener('click', () => { hideDevicePicker(); });
-  document.getElementById('saveDeviceBtn')?.addEventListener('click', () => {
-    const select = document.getElementById('deviceSelect') as HTMLSelectElement | null;
-    if (!select) return;
-    const opt = select.selectedOptions[0];
-    if (!opt || !opt.value) return;
-    const name = opt.getAttribute('data-name') || opt.text;
-    saveSavedBTDevice(name, opt.value);
-    updateConnectedDeviceDisplay();
-    hideDevicePicker();
-  });
-  document.getElementById('openBTScreenBtn')?.addEventListener('click', () => {
-    const select = document.getElementById('deviceSelect') as HTMLSelectElement | null;
-    const mac = select?.value || '';
-    // required by your spec: ensure requestPermissionsRust() runs when this button is pressed
-    requestPermissionsRust().catch(e => error(String(e)));
-    if (mac) {
-      requestBluetoothConnectionRust(mac).catch(e => error(String(e)));
-    } else {
-      // fallback: open generic Bluetooth connection screen (no mac)
-      requestPermissionsRust().catch(e => error(String(e)));
-    }
-    hideDevicePicker();
-  });
-
-  // Wi-Fi Header Controls Logic
-  const wifiBand = document.getElementById('wifiBandSelect') as HTMLSelectElement | null;
-  const wifiChan = document.getElementById('wifiChannelSelect') as HTMLSelectElement | null;
-
-  function updateWifiChannelOptions() {
-    if (!wifiBand || !wifiChan) return;
-    const band = wifiBand.value;
-    // preserve selection if possible? No, reset to all makes most sense on band switch.
-    while (wifiChan.options.length > 0) wifiChan.remove(0);
-
-    const allOpt = document.createElement('option');
-    allOpt.value = 'all';
-    allOpt.text = 'All Channels';
-    wifiChan.add(allOpt);
-
-    // List standard channels
-    const channels = band === '2.4'
-      ? Array.from({length: 14}, (_, i) => i + 1)
-      : [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
-
-    channels.forEach(ch => {
-      const opt = document.createElement('option');
-      opt.value = String(ch);
-      opt.text = `Channel ${ch}`;
-      wifiChan.add(opt);
-    });
-
-    // Update chart range immediately
-    if (band === '2.4') setChartRange('channels', 1, 14);
-    else setChartRange('channels', 36, 165);
-    
-    // Clear chart data on band switch to avoid confusion
-    if (channelsChart) {
-      channelsChart.data.datasets.forEach(ds => {
-        ds.data = [];
-        if (Array.isArray(ds.backgroundColor)) (ds.backgroundColor as any[]).length = 0;
+      toast(`⚡ Blasting ${activeProf.profile}: ${btn.label} (${goes}×)`);
+      sendCmd('ble.blast', {
+        raw_hex: btn.raw_hex,
+        manufacturer: btn.manufacturer,
+        service_uuid: btn.service_uuid,
+        name: btn.name,
+        mac: btn.mac,
+        spoof_mac: btn.spoof_mac,
+        goes,
+        max_power: true,
       });
-      channelsChart.update();
-    }
-  }
-
-  if (wifiBand) {
-    wifiBand.addEventListener('change', () => {
-       updateWifiChannelOptions();
-       if (isPlaying && currentAction === 'wifi-channel-scan') {
-          // Restart scan with new params
-          const action = 'wifi-channel-scan';
-          const saved = loadSavedBTDevice();
-          const macaddy = (saved && saved.mac) ? saved.mac : "";
-          const band = wifiBand.value || '2.4';
-          const chan = (wifiChan?.value || 'all');
-          const params = { band, channel: (chan === 'all' ? 0 : parseInt(chan)) };
-          
-          invoke<string>('run_action', { action, macaddy, params: JSON.stringify(params) })
-            .then(r => appendLog(`Switched band to ${band} => ${r}`))
-            .catch(e => error(String(e)));
-       }
-    });
-    // Init
-    updateWifiChannelOptions();
-  }
-  
-  if (wifiChan) {
-    wifiChan.addEventListener('change', () => {
-      // Just clear chart when filter changes? Or keep data but filtering happens on-ingest.
-      // Better to clear old data that might be hidden now.
-      if (channelsChart) {
-        channelsChart.data.datasets.forEach(ds => { ds.data = []; if (Array.isArray(ds.backgroundColor)) (ds.backgroundColor as any[]).length = 0; });
-        channelsChart.update();
-      }
-      if (isPlaying && currentAction === 'wifi-channel-scan') {
-          // Restart scan with new params (channel specific)
-          const action = 'wifi-channel-scan';
-          const saved = loadSavedBTDevice();
-          const macaddy = (saved && saved.mac) ? saved.mac : "";
-          const band = wifiBand?.value || '2.4';
-          const chan = (wifiChan?.value || 'all');
-          const params = { band, channel: (chan === 'all' ? 0 : parseInt(chan)) };
-          
-          invoke<string>('run_action', { action, macaddy, params: JSON.stringify(params) })
-            .then(r => appendLog(`Switched channel to ${chan} => ${r}`))
-            .catch(e => error(String(e)));
-      }
-    });
-  }
-
-  // update header from any saved device
-  updateConnectedDeviceDisplay();
-
-  // ── Settings menu: PostgreSQL ────────────────────────────────────────────
-  function setPgStatus(msg: string, ok: boolean | null) {
-    const dot = document.getElementById('pg-status-dot');
-    const txt = document.getElementById('pg-status');
-    if (dot) dot.className = 'status-dot' + (ok === true ? ' ok' : ok === false ? ' err' : '');
-    if (txt) txt.textContent = msg;
-  }
-  async function applyPgSettings() {
-    const host     = (document.getElementById('pg-host')     as HTMLInputElement)?.value.trim() || '';
-    const port     = parseInt((document.getElementById('pg-port') as HTMLInputElement)?.value || '5432', 10);
-    const database = (document.getElementById('pg-database') as HTMLInputElement)?.value.trim() || '';
-    const username = (document.getElementById('pg-username') as HTMLInputElement)?.value.trim() || '';
-    const password = (document.getElementById('pg-password') as HTMLInputElement)?.value || '';
-    if (!host || !database) { setPgStatus('Host and database are required', false); return; }
-    setPgStatus('Connecting…', null);
-    try {
-      const msg = await invoke<string>('set_pg_settings', { host, port, database, username, password });
-      savePgSettingsLocal({ host, port, database, username });
-      setPgStatus(msg, true);
-    } catch (e) {
-      setPgStatus(String(e), false);
-    }
-  }
-  document.getElementById('pg-save')?.addEventListener('click', () => void applyPgSettings());
-  document.getElementById('pg-test')?.addEventListener('click', () => void applyPgSettings());
-
-  // ── Settings menu: MQTT ──────────────────────────────────────────────────
-  function setMqttStatus(msg: string, ok: boolean | null) {
-    const dot = document.getElementById('mqtt-status-dot');
-    const txt = document.getElementById('mqtt-status');
-    if (dot) dot.className = 'status-dot' + (ok === true ? ' ok' : ok === false ? ' err' : '');
-    if (txt) txt.textContent = msg;
-  }
-  async function applyMqttSettings() {
-    const wifiSsid    = (document.getElementById('mqtt-wifi-ssid')     as HTMLInputElement)?.value.trim() || '';
-    const wifiPass    = (document.getElementById('mqtt-wifi-password') as HTMLInputElement)?.value || '';
-    const host        = (document.getElementById('mqtt-host')          as HTMLInputElement)?.value.trim() || '';
-    const port        = parseInt((document.getElementById('mqtt-port') as HTMLInputElement)?.value || '1883', 10);
-    const username    = (document.getElementById('mqtt-username')      as HTMLInputElement)?.value.trim() || '';
-    const password    = (document.getElementById('mqtt-password')      as HTMLInputElement)?.value || '';
-    const clientId    = (document.getElementById('mqtt-client-id')     as HTMLInputElement)?.value.trim() || 'sharkos-1';
-    if (!host) { setMqttStatus('Broker host is required', false); return; }
-    setMqttStatus('Connecting…', null);
-    try {
-      const msg = await invoke<string>('set_mqtt_settings', { host, port, username, password, clientId });
-      // persist everything (passwords included so ESP32 push works on future opens)
-      const toSave: Record<string, string | number> = { host, port, username, clientId };
-      if (wifiSsid)  toSave['wifiSsid']     = wifiSsid;
-      if (wifiPass)  toSave['wifiPassword']  = wifiPass;
-      if (password)  toSave['mqttPassword']  = password;
-      saveMqttSettingsLocal(toSave);
-      setMqttStatus(msg, true);
-      // push WiFi+MQTT config to the connected ESP32
-      const macaddy = loadSavedBTDevice()?.mac || '';
-      void pushMqttConfigToEsp(macaddy);
-    } catch (e) {
-      setMqttStatus(String(e), false);
-    }
-  }
-  document.getElementById('mqtt-save')?.addEventListener('click', () => void applyMqttSettings());
-  document.getElementById('mqtt-test')?.addEventListener('click', () => void applyMqttSettings());
-
-  // recorder control hooks
-  document.getElementById('recorder-thresh')?.addEventListener('input', () => {
-    queueRecorderViewportRefresh();
-  });
-  document.getElementById('recorder-thresh')?.addEventListener('change', () => {
-    syncRecorderThresholdInput();
-    queueRecorderViewportRefresh();
-  });
-  document.getElementById('recorder-thresh')?.addEventListener('blur', () => {
-    syncRecorderThresholdInput();
-    queueRecorderViewportRefresh();
-  });
-  document.getElementById('recorder-hide-empty')?.addEventListener('change', (e) => {
-    recorderHideEmptyPackets = (e.target as HTMLInputElement).checked;
-    queueRecorderViewportRefresh();
-  });
-  document.getElementById('recorder-clear')?.addEventListener('click', () => {
-    void clearRecorderSession();
-  });
-  document.getElementById('recorder-save')?.addEventListener('click', () => {
-    void saveRecorderCsv();
-  });
-  document.getElementById('recorder-save-db')?.addEventListener('click', () => {
-    void saveAllToDb();
-  });
-  document.querySelectorAll<HTMLElement>('[data-sniffer-view-mode]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const nextMode = btn.dataset.snifferViewMode as SnifferViewMode | undefined;
-      if (!nextMode) return;
-      snifferViewMode = nextMode;
-      void renderSelectedSnifferPacket();
-    });
-  });
-
-  getRecorderScrollContainer()?.addEventListener('scroll', () => {
-    queueRecorderViewportRefresh();
-  }, { passive: true });
-
-  // Sniffer modulation auto-adjust frequencies
-  const handleSnifferModChange = (mod: string) => {
-    const loEl = document.getElementById('sniffer-freq-low') as HTMLInputElement;
-    const hiEl = document.getElementById('sniffer-freq-high') as HTMLInputElement;
-    if (mod === 'LoRa') {
-      if (loEl) loEl.value = '900';
-      if (hiEl) hiEl.value = '933';
-    } else {
-      if (loEl && parseFloat(loEl.value) >= 900) loEl.value = '400';
-      if (hiEl && parseFloat(hiEl.value) >= 900) hiEl.value = '433';
-    }
-  };
-  document.getElementById('sniffer-mod')?.addEventListener('change', (e) => {
-    handleSnifferModChange((e.target as HTMLSelectElement).value);
-  });
-  document.getElementById('sniffer-mod-two')?.addEventListener('change', (e) => {
-    handleSnifferModChange((e.target as HTMLSelectElement).value);
-  });
-
-  // Delegate click for per-row "+DB" buttons in recorder table
-  document.getElementById('recorder-table')?.addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest('[data-sniffer-save-id]') as HTMLElement | null;
-    if (btn) {
-      const id = parseInt(btn.getAttribute('data-sniffer-save-id') || '-1', 10);
-      void saveSingleToDb(id);
-      btn.textContent = '✓';
-      btn.setAttribute('disabled', 'true');
-      return;
-    }
-
-    const row = (e.target as HTMLElement).closest('tr[data-sniffer-row-id]') as HTMLElement | null;
-    if (row) {
-      const id = parseInt(row.dataset.snifferRowId || '-1', 10);
-      void loadSelectedSnifferPacket(id >= 0 ? id : null);
-    }
-  });
-
-  // ── Playback controls ──
-  document.getElementById('playback-refresh')?.addEventListener('click', () => updatePlaybackDisplay());
-  document.getElementById('playback-export-csv')?.addEventListener('click', () => exportPlaybackCsv());
-  document.getElementById('playback-clear-db')?.addEventListener('click', () => {
-    if (confirm('Clear all saved signals from the database?')) {
-      snifferDbClear();
-      updatePlaybackDisplay();
-      appendLog('[playback] Database cleared');
-    }
-  });
-
-  // Delegate click for replay (TX) and delete buttons in playback table
-  document.getElementById('playback-table')?.addEventListener('click', async (e) => {
-    const replayBtn = (e.target as HTMLElement).closest('[data-replay-idx]') as HTMLElement | null;
-    const deleteBtn = (e.target as HTMLElement).closest('[data-delete-idx]') as HTMLElement | null;
-    const macaddy = (loadSavedBTDevice()?.mac) || '';
-
-    if (replayBtn) {
-      const idx = parseInt(replayBtn.getAttribute('data-replay-idx') || '-1');
-      const db = snifferDbLoad();
-      if (idx >= 0 && idx < db.length) {
-        const sig = db[idx];
-        const txParams = {
-          frequency_mhz: sig.freq,
-          modulation: sig.mod,
-          data: sig.data || ''
-        };
-        try {
-          replayBtn.textContent = '…';
-          await invoke<string>('run_action', { action: 'sub-ghz-packet-sender', macaddy, params: JSON.stringify(txParams) });
-          replayBtn.textContent = '✓';
-          setTimeout(() => { replayBtn.textContent = 'TX'; }, 1500);
-          appendLog(`[playback] TX signal at ${sig.freq}MHz mod=${sig.mod}`);
-        } catch (err) {
-          replayBtn.textContent = '✕';
-          error('[playback] TX failed: ' + String(err));
-        }
-      }
-    }
-
-    if (deleteBtn) {
-      const idx = parseInt(deleteBtn.getAttribute('data-delete-idx') || '-1');
-      const db = snifferDbLoad();
-      if (idx >= 0 && idx < db.length) {
-        db.splice(idx, 1);
-        snifferDbSave(db);
-        updatePlaybackDisplay();
-      }
-    }
-  });
-
-  // --- Disruptor controls wiring ---
-  // Helper: parse start/stop freq from a disruptor freq-range dropdown
-  function parseDisruptorFreqRange(radioNum: number): { start: number; stop: number } {
-    // When LoRa is selected, read from the LoRa freq-range dropdown instead
-    const isLoRa = dModSel1?.value === 'LoRa';
-    const selId = isLoRa ? `disruptorFreqRangeLoRa${radioNum}` : `disruptorFreqRange${radioNum}`;
-    const sel = document.getElementById(selId) as HTMLSelectElement | null;
-    const v = sel?.value || (isLoRa ? '902-906' : '431-435');
-    if (v === 'custom') {
-      const s = parseFloat((document.getElementById(`disruptorStartFreq${radioNum}`) as HTMLInputElement)?.value || '432');
-      const e = parseFloat((document.getElementById(`disruptorStopFreq${radioNum}`) as HTMLInputElement)?.value || '436');
-      return { start: s, stop: e };
-    }
-    const parts = v.split('-');
-    return { start: parseFloat(parts[0]), stop: parseFloat(parts[1]) };
-  }
-
-  // Freq range dropdown custom toggle for both radios (CC1101 + LoRa)
-  [1, 2].forEach(n => {
-    const sel = document.getElementById(`disruptorFreqRange${n}`) as HTMLSelectElement | null;
-    sel?.addEventListener('change', () => {
-      const isCustom = sel.value === 'custom';
-      const d = isCustom ? '' : 'none';
-      [`disruptorStartFreq${n}`, `disruptorFreqSep${n}`, `disruptorStopFreq${n}`, `disruptorFreqUnit${n}`].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.style.display = d;
-      });
-    });
-    const loraSel = document.getElementById(`disruptorFreqRangeLoRa${n}`) as HTMLSelectElement | null;
-    loraSel?.addEventListener('change', () => {
-      const isCustom = loraSel.value === 'custom';
-      const d = isCustom ? '' : 'none';
-      [`disruptorStartFreq${n}`, `disruptorFreqSep${n}`, `disruptorStopFreq${n}`, `disruptorFreqUnit${n}`].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.style.display = d;
-      });
-    });
-  });
-
-  // Power selector buttons
-  document.querySelectorAll('#power-selector-1 .power-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#power-selector-1 .power-btn').forEach(b => b.classList.remove('selected'));
-      btn.classList.add('selected');
-      disruptorPower1 = parseInt((btn as HTMLElement).dataset.power || '0');
-    });
-  });
-  document.querySelectorAll('#power-selector-2 .power-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#power-selector-2 .power-btn').forEach(b => b.classList.remove('selected'));
-      btn.classList.add('selected');
-      disruptorPower2 = parseInt((btn as HTMLElement).dataset.power || '0');
-    });
-  });
-
-  // LoRa greying: if radio 1 selects LoRa, grey out radio 2 and switch freq ranges
-  const dModSel1 = document.getElementById('disruptorModSelect1') as HTMLSelectElement | null;
-  const dModSel2 = document.getElementById('disruptorModSelect2') as HTMLSelectElement | null;
-  const dCard2 = document.getElementById('disruptor-card-2') as HTMLElement | null;
-  function checkDisruptorLoRa() {
-    const isLoRa = dModSel1?.value === 'LoRa';
-    if (dCard2) {
-      dCard2.classList.toggle('greyed-out', isLoRa);
-    }
-    // Swap visible freq-range dropdowns between CC1101 ranges and LoRa ranges
-    [1, 2].forEach(n => {
-      const cc1101Sel = document.getElementById(`disruptorFreqRange${n}`);
-      const loraSel = document.getElementById(`disruptorFreqRangeLoRa${n}`);
-      if (cc1101Sel) cc1101Sel.style.display = isLoRa ? 'none' : '';
-      if (loraSel)   loraSel.style.display   = isLoRa ? ''     : 'none';
-    });
-  }
-  dModSel1?.addEventListener('change', checkDisruptorLoRa);
-
-  // Start disruptor
-  document.getElementById('disruptor-start')?.addEventListener('click', async () => {
-    const saved = loadSavedBTDevice();
-    const macaddy = (saved && saved.mac) ? saved.mac : '';
-    const r1range = parseDisruptorFreqRange(1);
-    const mod1 = dModSel1?.value || 'OOK';
-    const isLoRa = mod1 === 'LoRa';
-    const r2range = parseDisruptorFreqRange(2);
-    const mod2 = dModSel2?.value || 'OOK';
-
-    const params: any = {
-      radio1: { start_freq: r1range.start, stop_freq: r1range.stop, mod: mod1, power: disruptorPower1 },
-      radio2: isLoRa ? null : { start_freq: r2range.start, stop_freq: r2range.stop, mod: mod2, power: disruptorPower2 }
     };
-    try {
-      const result = await invoke<string>('run_action', {
-        action: 'subghz.disruptor.start',
-        macaddy,
-        params: JSON.stringify(params)
-      });
-      appendLog(`disruptor start => ${result}`);
-      updateDisruptorBubbles();
-    } catch (e) {
-      appendLog(`disruptor start error: ${String(e)}`);
-    }
+    pad.appendChild(card);
   });
-
-  // Stop disruptor
-  document.getElementById('disruptor-stop')?.addEventListener('click', async () => {
-    const saved = loadSavedBTDevice();
-    const macaddy = (saved && saved.mac) ? saved.mac : '';
-    try {
-      await invoke<string>('run_action', { action: 'subghz.disruptor.stop', macaddy, params: null });
-      disruptorRadio1Active = false;
-      disruptorRadio2Active = false;
-      updateDisruptorBubbles();
-      appendLog('disruptor: stopped');
-    } catch (e) {
-      appendLog(`disruptor stop error: ${String(e)}`);
-    }
-  });
-
-  // --- Smart Disruptor controls wiring ---
-  // Power selector buttons (Radio 1 only)
-  document.querySelectorAll('#smart-power-selector-1 .power-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#smart-power-selector-1 .power-btn').forEach(b => b.classList.remove('selected'));
-      btn.classList.add('selected');
-      smartDisruptorPower1 = parseInt((btn as HTMLElement).dataset.power || '0');
-    });
-  });
-
-  // Lazy-init smart disruptor spectrum chart (canvas is hidden at boot)
-  function ensureSmartDisruptorChart() {
-    if (smartDisruptorChart) {
-      try { smartDisruptorChart.resize(); } catch(_) {}
-      return;
-    }
-    const sdChartCanvas = document.getElementById('smartDisruptChart') as HTMLCanvasElement | null;
-    if (!sdChartCanvas) return;
-    try {
-      smartDisruptorChart = new (window as any).Chart(sdChartCanvas.getContext('2d'), {
-        type: 'bar',
-        data: { labels: [] as string[], datasets: [{ label: 'RSSI', data: [] as number[], backgroundColor: [] as string[], borderColor: [] as string[], borderWidth: 1 }] },
-        options: {
-          responsive: true, maintainAspectRatio: false,
-          animation: false,
-          scales: { y: { min: -120, max: 0, ticks: { color: '#999' }, grid: { color: 'rgba(255,255,255,0.04)' } }, x: { ticks: { color: '#999', maxRotation: 45, font: { size: 9 } }, grid: { display: false } } },
-          plugins: { legend: { display: false } }
-        }
-      });
-    } catch (e) {
-      console.warn('smart disruptor chart init failed', e);
-    }
-  }
-
-  // Helper to update visible smart disruptor status
-  function setSmartDisruptorStatus(msg: string, cls: 'info' | 'error' | '' = '') {
-    const el = document.getElementById('smart-disruptor-status');
-    if (el) { el.textContent = msg; el.className = cls; }
-  }
-
-  // Start smart disruptor
-  document.getElementById('smart-disruptor-start')?.addEventListener('click', async () => {
-    ensureSmartDisruptorChart();
-    // Clear any old chart data from previous run
-    if (smartDisruptorChart) {
-      smartDisruptorChart.data.labels = [];
-      smartDisruptorChart.data.datasets[0].data = [];
-      if (Array.isArray(smartDisruptorChart.data.datasets[0].backgroundColor)) {
-        smartDisruptorChart.data.datasets[0].backgroundColor = [];
-      }
-      if (Array.isArray(smartDisruptorChart.data.datasets[0].borderColor)) {
-        smartDisruptorChart.data.datasets[0].borderColor = [];
-      }
-      smartDisruptorChart.update('none');
-    }
-    setSmartDisruptorStatus('Sending start command…', 'info');
-    const saved = loadSavedBTDevice();
-    const macaddy = (saved && saved.mac) ? saved.mac : '';
-    const duration = parseInt((document.getElementById('smartDisruptDuration') as HTMLInputElement)?.value || '10');
-    const unit = (document.getElementById('smartDisruptTimeUnit') as HTMLSelectElement)?.value || 'sec';
-    const rssiFloor = parseInt((document.getElementById('smartDisruptRssiFloor') as HTMLInputElement)?.value || '-50');
-
-    // Freq range from dropdown or custom inputs
-    const rangeSelect = document.getElementById('smartDisruptFreqRange') as HTMLSelectElement;
-    let startFreq = 423.0;
-    let stopFreq = 443.0;
-    if (rangeSelect) {
-      const v = rangeSelect.value;
-      if (v === 'custom') {
-        startFreq = parseFloat((document.getElementById('smartDisruptStartFreq') as HTMLInputElement)?.value || '423');
-        stopFreq = parseFloat((document.getElementById('smartDisruptStopFreq') as HTMLInputElement)?.value || '443');
-      } else {
-        const parts = v.split('-');
-        startFreq = parseFloat(parts[0]);
-        stopFreq = parseFloat(parts[1]);
-      }
-    }
-
-    const params: any = {
-      duration,
-      unit,
-      rssi_floor: rssiFloor,
-      start_freq: startFreq,
-      stop_freq: stopFreq,
-      radio1: { power: smartDisruptorPower1 }
-    };
-    try {
-      const result = await invoke<string>('run_action', {
-        action: 'subghz.smart.disruptor.start',
-        macaddy,
-        params: JSON.stringify(params)
-      });
-      appendLog(`smart disruptor start => ${result}`);
-      smartDisruptorActive = true;
-      updateSmartDisruptorBubble();
-      setSmartDisruptorStatus('Running — scanning…', 'info');
-    } catch (e) {
-      appendLog(`smart disruptor start error: ${String(e)}`);
-      setSmartDisruptorStatus(`Error: ${String(e)}`, 'error');
-    }
-  });
-
-  // Stop smart disruptor
-  document.getElementById('smart-disruptor-stop')?.addEventListener('click', async () => {
-    const saved = loadSavedBTDevice();
-    const macaddy = (saved && saved.mac) ? saved.mac : '';
-    try {
-      setSmartDisruptorStatus('Stopping…', 'info');
-      await invoke<string>('run_action', { action: 'subghz.smart.disruptor.stop', macaddy, params: null });
-      smartDisruptorActive = false;
-      updateSmartDisruptorBubble();
-      appendLog('smart disruptor: stopped');
-      setSmartDisruptorStatus('Stopped', '');
-    } catch (e) {
-      appendLog(`smart disruptor stop error: ${String(e)}`);
-      setSmartDisruptorStatus(`Stop error: ${String(e)}`, 'error');
-    }
-  });
-
-  // Smart disruptor freq range dropdown — show/hide custom inputs
-  const sdFreqRange = document.getElementById('smartDisruptFreqRange') as HTMLSelectElement;
-  sdFreqRange?.addEventListener('change', () => {
-    const isCustom = sdFreqRange.value === 'custom';
-    const d = isCustom ? '' : 'none';
-    ['smartDisruptStartFreq', 'smartDisruptFreqSep', 'smartDisruptStopFreq', 'smartDisruptFreqUnit'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.style.display = d;
-    });
-  });
-
-  // ─── Wireshark Capture Buttons ───────────────────────────────
-  let wifiCaptureActive = false;
-  let capturedFrames: Array<{t:number,src:string,dst:string,proto:string,sub:number,len:number,rssi:number,ch:number}> = [];
-
-  document.getElementById('wifi-capture-start')?.addEventListener('click', async () => {
-    const saved = loadSavedBTDevice();
-    const macaddy = (saved && saved.mac) ? saved.mac : '';
-    const filterVal = (document.getElementById('wifi-capture-filter') as HTMLInputElement)?.value || '';
-    // Clear previous capture
-    capturedFrames = [];
-    const tbody = document.querySelector('#wifi-capture-table tbody');
-    if (tbody) tbody.innerHTML = '';
-    const logEl = document.getElementById('wifi-capture-log');
-    if (logEl) logEl.textContent = 'Starting capture…';
-
-    try {
-      const result = await invoke<string>('run_action', {
-        action: 'wifi-wireshark',
-        macaddy,
-        params: filterVal ? JSON.stringify({ filter: filterVal }) : null
-      });
-      wifiCaptureActive = true;
-      appendLog(`wifi capture start => ${result}`);
-      if (logEl) logEl.textContent = 'Capturing packets…';
-    } catch (e) {
-      appendLog(`wifi capture start error: ${String(e)}`);
-      if (logEl) logEl.textContent = `Error: ${String(e)}`;
-    }
-  });
-
-  document.getElementById('wifi-capture-stop')?.addEventListener('click', async () => {
-    const saved = loadSavedBTDevice();
-    const macaddy = (saved && saved.mac) ? saved.mac : '';
-    try {
-      await invoke<string>('run_action', { action: 'wifi-wireshark-stop', macaddy, params: null });
-      wifiCaptureActive = false;
-      appendLog('wifi capture: stopped');
-      const logEl = document.getElementById('wifi-capture-log');
-      if (logEl) logEl.textContent = `Capture stopped. ${capturedFrames.length} frames captured.`;
-    } catch (e) {
-      appendLog(`wifi capture stop error: ${String(e)}`);
-    }
-  });
-
-  document.getElementById('wifi-capture-save')?.addEventListener('click', () => {
-    if (capturedFrames.length === 0) {
-      appendLog('wifi capture save: no frames to save');
-      return;
-    }
-    // Export as CSV (lightweight alternative to PCAP for BLE-captured metadata)
-    const header = 'Time,Source,Destination,Protocol,Subtype,Length,RSSI,Channel';
-    const rows = capturedFrames.map(f =>
-      `${f.t},${f.src},${f.dst},${f.proto},${f.sub},${f.len},${f.rssi},${f.ch}`
-    );
-    const csv = header + '\n' + rows.join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `sharkos_capture_${Date.now()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    appendLog(`wifi capture: saved ${capturedFrames.length} frames as CSV`);
-  });
-
-  // Handler for incoming wifi_capture BLE notifications
-  function handleWifiCaptureData(data: any) {
-    if (!data || !data.wifi_capture || !Array.isArray(data.wifi_capture.frames)) return;
-    const tbody = document.querySelector('#wifi-capture-table tbody');
-    const filterVal = (document.getElementById('wifi-capture-filter') as HTMLInputElement)?.value?.toLowerCase() || '';
-    const logEl = document.getElementById('wifi-capture-log');
-
-    for (const f of data.wifi_capture.frames) {
-      capturedFrames.push(f);
-      // Apply client-side filter
-      if (filterVal) {
-        const haystack = `${f.src} ${f.dst} ${f.proto} ${f.len} ${f.ch}`.toLowerCase();
-        if (!haystack.includes(filterVal)) continue;
-      }
-      if (tbody) {
-        const tr = document.createElement('tr');
-        // Format subtype info string
-        const subtypeMap: Record<string,Record<number,string>> = {
-          'MGMT': {0:'AssocReq',1:'AssocResp',2:'ReassocReq',3:'ReassocResp',4:'ProbeReq',5:'ProbeResp',8:'Beacon',9:'ATIM',10:'Disassoc',11:'Auth',12:'Deauth',13:'Action'},
-          'CTRL': {8:'BAR',9:'BA',10:'PS-Poll',11:'RTS',12:'CTS',13:'ACK'},
-          'DATA': {0:'Data',4:'Null',8:'QoS'}
-        };
-        const info = subtypeMap[f.proto]?.[f.sub] || `subtype=${f.sub}`;
-        tr.innerHTML = `<td>${(f.t / 1000).toFixed(3)}</td><td>${f.src}</td><td>${f.dst}</td><td>${f.proto}</td><td>${f.len}</td><td>${info} ch=${f.ch} rssi=${f.rssi}</td>`;
-        tr.style.cssText = 'border-bottom:1px solid rgba(255,255,255,0.04)';
-        tbody.appendChild(tr);
-        // Auto-scroll
-        const container = tbody.closest('div');
-        if (container) container.scrollTop = container.scrollHeight;
-      }
-    }
-    if (logEl) logEl.textContent = `Capturing… ${capturedFrames.length} frames`;
-  }
-  // Expose handler on window so the BLE notification path can call it
-  (window as any).__handleWifiCapture = handleWifiCaptureData;
-
-  // on initial load, route from URL hash if present so direct links work
-  function routeFromHash() {
-    const raw = location.hash || '';
-    const h = raw.startsWith('#') ? raw.slice(1) : raw;
-    if (!h) {
-      showView('main-menu');
-      showChart('sensor');
-      enableHeaderControls(false);
-      setPlaying(false);
-      return;
-    }
-    // if hash matches a known action in menuToTemplate (eg. #wifi, #ble, #cell-scan)
-    const mapped = menuToTemplate[h];
-    if (mapped) {
-      navigateToAction(h, true);
-      return;
-    }
-    // if the hash directly references a view id (section id)
-    const el = document.getElementById(h);
-    if (el) {
-      currentView = h;
-      showView(h);
-      enableHeaderControls(h !== 'main-menu');
-      setPlaying(h !== 'main-menu');
-      appendLog(`Opened view via URL: ${h}`);
-      return;
-    }
-    // fallback to main menu
-    showView('main-menu');
-    showChart('sensor');
-    enableHeaderControls(false);
-    setPlaying(false);
-  }
-  // global error hook to capture UI crashes and surface in log panel
-  window.addEventListener('error', (ev: ErrorEvent) => {
-    appendLog(`UI ERROR: ${ev.message} @ ${ev.filename}:${ev.lineno}`);
-    error(`UI ERROR: ${ev.message}`, ev.error);
-  });
-
-  routeFromHash();
-  info('setup: routeFromHash executed');
-
-  // Ensure a persistent key exists; if a saved MAC is present, request connection.
-  const saved = loadSavedBTDevice();
-  if (!saved) {
-    // create an empty persistent value so the key exists across restarts
-    saveSavedBTDevice('', '');
-    requestBluetoothConnectionRust("").catch(e => error(String(e))); 
-  } else if (saved.mac && saved.mac.length > 0) {
-    // pass saved MAC to Rust command on startup
-    requestBluetoothConnectionRust(saved.mac).catch(e => error(String(e)));
-    // after a brief pause for BLE to establish, push WiFi+MQTT config to ESP32
-    setTimeout(() => { void pushMqttConfigToEsp(saved.mac ?? ''); }, 4000);
-  }
-  info('setup: persistent device checked');
-  info('setup: complete');
 }
 
-setup().catch(e => error(String(e)));
+let txConfirmSend: (() => void) | null = null;
+function confirmTransmit(title: string, rows: [string, string][], onSend: () => void) {
+  document.getElementById('txConfirmTitle')!.textContent = title;
+  const dl = document.getElementById('txConfirmRows')!;
+  dl.innerHTML = '';
+  rows.forEach(([k, v]) => {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = v;
+    dl.append(dt, dd);
+  });
+  txConfirmSend = onSend;
+  document.getElementById('txConfirmModal')!.classList.add('open');
+}
+function closeTxConfirm() {
+  txConfirmSend = null;
+  document.getElementById('txConfirmModal')!.classList.remove('open');
+}
 
+function renderHomeProfiles() {
+  const el = document.getElementById('homeProfilesList');
+  if (!el) return;
+  const bleProfiles = loadBleProfiles();
+  const quick = loadQuickProfiles();
+
+  const rows: { badge: string; title: string; sub: string; onRun: () => void; onDel: () => void }[] = [];
+
+  bleProfiles.forEach((pf) => {
+    pf.buttons.forEach((b) => {
+      const goes = b.goes || 1;
+      rows.push({
+        badge: 'BLE ⚡',
+        title: `${pf.profile} · ${b.label}`,
+        sub: `Raw ${(b.raw_hex || b.manufacturer || b.name).slice(0, 22)} (${goes}×)`,
+        onRun: () => {
+          toast(`⚡ Blasting ${pf.profile}: ${b.label} (${goes}×)`);
+          sendCmd('ble.blast', {
+            raw_hex: b.raw_hex,
+            manufacturer: b.manufacturer,
+            service_uuid: b.service_uuid,
+            name: b.name,
+            mac: b.mac,
+            spoof_mac: b.spoof_mac,
+            goes,
+            max_power: true,
+          });
+        },
+        onDel: () => {
+          const all = loadBleProfiles();
+          const target = all.find((x) => x.profile === pf.profile);
+          if (target) {
+            target.buttons = target.buttons.filter((x) => x.id !== b.id);
+            saveBleProfiles(all.filter((x) => x.buttons.length > 0));
+            renderBleProfilesUI();
+            renderHomeProfiles();
+          }
+        },
+      });
+    });
+  });
+
+  quick.forEach((q) => {
+    rows.push({
+      badge: q.kind.toUpperCase(),
+      title: q.title,
+      sub: q.subtitle,
+      onRun: () => {
+        toast(`▶ Running profile: ${q.title}`);
+        sendCmd(q.action, q.params);
+      },
+      onDel: () => {
+        saveQuickProfiles(loadQuickProfiles().filter((x) => x.id !== q.id));
+        renderHomeProfiles();
+      },
+    });
+  });
+
+  // Home › Pinned replays: first 4 saved profiles, 1 tap to run. Full list lives in Captures.
+  const pinned = document.getElementById('homePinnedList');
+  if (pinned) {
+    pinned.innerHTML = rows.length ? '' : '<div class="diag-detail">Nothing saved yet. Save a signal from any tool and it shows up here.</div>';
+    rows.slice(0, 4).forEach((r) => {
+      const b = document.createElement('button');
+      b.className = 'btn amber';
+      b.textContent = r.title;
+      b.onclick = () => confirmTransmit(`Replay “${r.title}”`, [['Kind', r.badge], ['Details', r.sub]], r.onRun);
+      pinned.appendChild(b);
+    });
+  }
+
+  if (rows.length === 0) {
+    el.innerHTML = '<div class="diag-detail">Save BLE Fan Remote buttons, Sub-GHz TX, IR, Wi-Fi beacons, or Waves as profiles for 1-tap replay.</div>';
+    return;
+  }
+
+  el.innerHTML = '';
+  rows.forEach((r) => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    row.innerHTML = `
+      <div class="list-main">
+        <div class="list-title"></div>
+        <div class="list-sub"></div>
+      </div>
+      <div class="row" style="gap:6px">
+        <span class="badge pass">${r.badge}</span>
+        <button class="btn sm danger" style="min-width:36px;padding:0 8px" aria-label="Delete profile">✕</button>
+      </div>
+    `;
+    row.querySelector('.list-title')!.textContent = r.title;
+    row.querySelector('.list-sub')!.textContent = r.sub;
+    (row.querySelector('button') as HTMLButtonElement).onclick = (ev) => {
+      ev.stopPropagation();
+      r.onDel();
+    };
+    row.onclick = () => confirmTransmit(`Replay “${r.title}”`, [['Kind', r.badge], ['Details', r.sub]], r.onRun);
+    el.appendChild(row);
+  });
+}
+
+async function syncProfilesToEsp() {
+  const bundle = JSON.stringify({
+    ble: loadBleProfiles(),
+    quick: loadQuickProfiles(),
+  });
+  toast('Syncing profiles to ESP32 FFat...');
+  await sendCmd('files.write', { path: '/profiles.json', content: bundle });
+}
+
+async function loadProfilesFromEsp() {
+  toast('Loading /profiles.json from ESP32...');
+  await sendCmd('files.read', { path: '/profiles.json' });
+}
+
+// ── Charts ──────────────────────────────────────────────────────────────────
+function makeBarChart(canvasId: string, color: string | string[], yMin = -115, yMax = -10, xTitle = '', yTitle = '') {
+  const ctx = document.getElementById(canvasId) as HTMLCanvasElement | null;
+  if (!ctx) return null;
+  return new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: [],
+      datasets: [{ data: [], backgroundColor: color as any, borderRadius: 3 }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (c: any) => {
+              const raw = c.raw;
+              const val = Array.isArray(raw) ? raw[1] : raw;
+              const unit = yTitle === 'dBm' ? ' dBm' : (yTitle === 'Activity (%)' ? '%' : '');
+              const prefix = c.dataset?.label ? `${c.dataset.label}: ` : '';
+              return `${prefix}${val}${unit}`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          ticks: { color: '#73a088', font: { size: 9 }, maxTicksLimit: 9 },
+          grid: { display: false },
+          title: xTitle ? { display: true, text: xTitle, color: '#73a088', font: { size: 9 } } : { display: false },
+        },
+        y: {
+          min: yMin,
+          max: yMax,
+          ticks: { color: '#73a088', font: { size: 9 } },
+          grid: { color: 'rgba(34,255,128,0.08)' },
+          title: yTitle ? { display: true, text: yTitle, color: '#73a088', font: { size: 9 } } : { display: false },
+        },
+      },
+    },
+  });
+}
+
+function makeDualSubghzChart(canvasId: string) {
+  const ctx = document.getElementById(canvasId) as HTMLCanvasElement | null;
+  if (!ctx) return null;
+  return new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: [],
+      datasets: [
+        { label: 'Radio 1', data: [], backgroundColor: 'rgba(56, 189, 248, 0.50)', borderRadius: 2, grouped: false },
+        { label: 'Radio 2', data: [], backgroundColor: 'rgba(251, 146, 60, 0.50)', borderRadius: 2, grouped: false },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: { display: true, labels: { color: '#8fbaa2', boxWidth: 10, font: { size: 10 } } },
+        tooltip: {
+          callbacks: {
+            label: (c: any) => {
+              const raw = c.raw;
+              const val = Array.isArray(raw) ? raw[1] : raw;
+              return `${c.dataset.label}: ${val} dBm`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          ticks: { color: '#73a088', font: { size: 9 }, maxTicksLimit: 9 },
+          grid: { display: false },
+          title: { display: true, text: 'Freq (MHz)', color: '#73a088', font: { size: 9 } },
+        },
+        y: {
+          min: -115,
+          max: -10,
+          ticks: { color: '#73a088', font: { size: 9 } },
+          grid: { color: 'rgba(34,255,128,0.08)' },
+          title: { display: true, text: 'dBm', color: '#73a088', font: { size: 9 } },
+        },
+      },
+    },
+  });
+}
+
+function makeLineChart(canvasId: string, color: string, yMin = 0, yMax = 4096) {
+  const ctx = document.getElementById(canvasId) as HTMLCanvasElement | null;
+  if (!ctx) return null;
+  return new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: [],
+      datasets: [{ data: [], borderColor: color, borderWidth: 2, pointRadius: 0, tension: 0.25 }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { display: false },
+        y: { min: yMin, max: yMax, ticks: { color: '#73a088', font: { size: 9 } }, grid: { color: 'rgba(34,255,128,0.08)' } },
+      },
+    },
+  });
+}
+
+let subghzChart: Chart | null = null;
+let jammerChart: Chart | null = null;
+let wifiChart: Chart | null = null;
+let nrfChart: Chart | null = null;
+let scopeChart: Chart | null = null;
+let sensorChart: Chart | null = null;
+
+const subghzPointsR1 = new Map<string, number>();
+const subghzPointsR2 = new Map<string, number>();
+const nrfBins = new Array<number>(126).fill(0);
+const apPreviewItems: { ts: string; title: string; sub: string; badge: string }[] = [];
+let inspectorRecords: any[] = [];
+let selectedInspIdx = -1;
+
+function renderApPreview() {
+  const el = document.getElementById('apCapturePreview');
+  if (!el) return;
+  const last20 = apPreviewItems.slice(-20).reverse();
+  if (last20.length === 0) {
+    el.innerHTML = '<div class="diag-detail">AP join/auth/traffic preview (shows last 20 items). Note: ESP32-S3 has 2.4 GHz b/g/n silicon (no 5 GHz ac / Wi-Fi 6 ax).</div>';
+    return;
+  }
+  el.innerHTML = '';
+  last20.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="badge pass"></span>`;
+    row.querySelector('.list-title')!.textContent = item.title;
+    row.querySelector('.list-sub')!.textContent = `${item.ts} · ${item.sub}`;
+    row.querySelector('.badge')!.textContent = item.badge;
+    el.appendChild(row);
+  });
+}
+
+async function appendApCaptureLines(lines: string[]) {
+  const toggle = document.getElementById('apCaptureToggle') as HTMLInputElement | null;
+  const pathIn = document.getElementById('apCapturePath') as HTMLInputElement | null;
+  if (!toggle?.checked || !pathIn?.value.trim() || lines.length === 0) return;
+  try {
+    const bytes = await invoke<number>('append_capture_log', { path: pathIn.value.trim(), lines });
+    const badge = document.getElementById('apCaptureSizeBadge');
+    if (badge) {
+      const mb = bytes / (1024 * 1024);
+      badge.className = mb >= 480 ? 'badge warn' : 'badge pass';
+      badge.textContent = mb >= 1 ? `${mb.toFixed(1)} MB / 512 MB` : `${Math.round(bytes / 1024)} KB / 512 MB`;
+    }
+  } catch (e) {
+    toast(`Capture file: ${String(e)}`);
+    if (toggle) toggle.checked = false;
+  }
+}
+
+function renderInspectorRecords() {
+  const list = document.getElementById('inspList');
+  const detail = document.getElementById('inspDetail');
+  const badge = document.getElementById('inspStatsBadge');
+  if (badge) badge.textContent = `${inspectorRecords.length} records`;
+  if (!list) return;
+  if (inspectorRecords.length === 0) {
+    list.innerHTML = '<div class="diag-detail">No matching records in capture file.</div>';
+    if (detail) detail.textContent = 'Tap any record above to inspect full details and hex/ASCII payload.';
+    return;
+  }
+  list.innerHTML = '';
+  inspectorRecords.slice().reverse().forEach((rec, revIdx) => {
+    const idx = inspectorRecords.length - 1 - revIdx;
+    const row = document.createElement('div');
+    row.className = `list-row ${idx === selectedInspIdx ? 'selected' : ''}`;
+    row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="badge pass"></span>`;
+    const title = rec.info || rec.type || rec.proto || 'Record';
+    const sub = rec.mac ? `${rec.mac} ${rec.ip || ''}` : `${rec.src || ''} → ${rec.dst || ''}`;
+    row.querySelector('.list-title')!.textContent = String(title);
+    row.querySelector('.list-sub')!.textContent = sub.trim() || JSON.stringify(rec).slice(0, 48);
+    row.querySelector('.badge')!.textContent = rec.ch ? `ch${rec.ch}` : (rec.proto || rec.type || 'LOG');
+    row.onclick = () => {
+      selectedInspIdx = idx;
+      renderInspectorRecords();
+      if (detail) {
+        let txt = JSON.stringify(rec, null, 2);
+        if (typeof rec.hex === 'string' && rec.hex.length >= 2) {
+          const bytes: number[] = [];
+          for (let i = 0; i + 1 < rec.hex.length; i += 2) bytes.push(parseInt(rec.hex.slice(i, i + 2), 16));
+          const ascii = bytes.map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join('');
+          txt += `\n\nASCII:\n${ascii}`;
+        }
+        detail.textContent = txt;
+      }
+    };
+    list.appendChild(row);
+  });
+}
+
+// ── Renderers ───────────────────────────────────────────────────────────────
+function addDiagCard(container: HTMLElement, name: string, detail: string, state: 'pass' | 'fail' | 'nc' | 'warn', badgeText: string) {
+  const div = document.createElement('div');
+  div.className = 'diag-item';
+  div.innerHTML = `<div><div class="diag-name"></div><div class="diag-detail"></div></div><span class="badge ${state}"></span>`;
+  div.querySelector('.diag-name')!.textContent = name;
+  div.querySelector('.diag-detail')!.textContent = detail;
+  div.querySelector('.badge')!.textContent = badgeText;
+  container.appendChild(div);
+}
+
+function showBootDiag(obj: any) {
+  const banner = document.getElementById('diagBanner');
+  const title = document.getElementById('diagTitle');
+  const sub = document.getElementById('diagSubtitle');
+  const badge = document.getElementById('diagOverallBadge');
+  const cards = document.getElementById('diagCards');
+  if (!cards) return;
+
+  const pass = obj.overall === 'pass';
+  if (banner) banner.className = `diag-banner ${pass ? '' : 'fail'}`;
+  if (title) {
+    title.textContent = pass ? 'BOOT DIAGNOSTICS PASSED' : 'BOOT DIAGNOSTICS FAILED';
+    title.style.color = pass ? 'var(--green)' : '#ff6b6b';
+  }
+  if (sub) sub.textContent = `Live real-world hardware check · Mod: ${obj.cc_mod || '2-FSK'}`;
+  if (badge) {
+    badge.className = `badge ${pass ? 'pass' : 'fail'}`;
+    badge.textContent = pass ? 'PASS' : 'FAIL';
+  }
+
+  cards.innerHTML = '';
+  const st = (v: any): 'pass' | 'fail' | 'nc' => (v === 'nc' ? 'nc' : (v === 'pass' || v === 'ok' || v === 'tx_ok' || v === 'loopback' ? 'pass' : 'fail'));
+
+  addDiagCard(cards, 'CC1101 1 → 2 RF', `RSSI ${obj.rssi_12 ?? '?'} dBm`, st(obj.cc1101_1to2), String(obj.cc1101_1to2 || '?').toUpperCase());
+  addDiagCard(cards, 'CC1101 2 → 1 RF', `RSSI ${obj.rssi_21 ?? '?'} dBm`, st(obj.cc1101_2to1), String(obj.cc1101_2to1 || '?').toUpperCase());
+  addDiagCard(cards, 'BLE Scan', `${obj.ble_cnt ?? 0} real devices found`, st(obj.ble_scan), String(obj.ble_scan || '?').toUpperCase());
+  addDiagCard(cards, 'BLE Emulator', 'Adv start + SharkOS restore', st(obj.ble_emu), String(obj.ble_emu || '?').toUpperCase());
+  addDiagCard(cards, 'Wi-Fi 2.4 GHz Scan', `${obj.wifi_cnt ?? 0} real APs found`, st(obj.wifi_scan), String(obj.wifi_scan || '?').toUpperCase());
+  addDiagCard(cards, 'NFC (PN532)', 'Live FW & ISO14443A RF poll', st(obj.nfc), obj.nfc === 'pass' ? 'PASS' : 'N/C');
+  addDiagCard(cards, 'LoRa (LLCC68)', obj.lora === 'pass' ? `RSSI ${obj.lora_rssi} dBm` : 'Optional / N/C', st(obj.lora), obj.lora === 'pass' ? 'PASS' : 'N/C');
+  addDiagCard(cards, 'IR TX/RX', 'GPIO38 TX / GPIO39 RX', st(obj.ir), String(obj.ir || 'N/C').toUpperCase());
+  addDiagCard(cards, 'nRF24 (2.4 GHz)', 'Optional SPI radio', st(obj.nrf24), obj.nrf24 === 'pass' ? 'PASS' : 'N/C');
+  addDiagCard(cards, 'ADC (GPIO3)', `Raw avg ${obj.adc ?? '?'}`, 'pass', `${obj.adc ?? '-'}`);
+
+  setMascot(pass ? 'DIAG OK' : 'DIAG FAIL', pass ? '( ★‿★ ) all core radios passed!' : '( ⊙_⊙ )! a radio test failed — check Diag', pass);
+  isConnected = true;
+  updateBlePill();
+}
+
+function showDeviceStatus(obj: any) {
+  const cards = document.getElementById('diagCards');
+  const title = document.getElementById('diagTitle');
+  const sub = document.getElementById('diagSubtitle');
+  const badge = document.getElementById('diagOverallBadge');
+  if (!cards) return;
+
+  if (title) title.textContent = 'DEVICE RADIO STATUS';
+  if (sub) sub.textContent = `Uptime ${obj.uptime_sec ?? 0}s · Paired: ${obj.ble_paired ? 'Yes' : 'No'}`;
+  if (badge) { badge.className = 'badge pass'; badge.textContent = 'LIVE'; }
+  cards.innerHTML = '';
+
+  const r = obj.radios || {};
+  addDiagCard(cards, 'CC1101 #1', 'FSPI / 433 MHz', r.cc1101_1 === 'ok' ? 'pass' : 'fail', String(r.cc1101_1 || '?').toUpperCase());
+  addDiagCard(cards, 'CC1101 #2', 'HSPI / 433 MHz', r.cc1101_2 === 'ok' ? 'pass' : 'fail', String(r.cc1101_2 || '?').toUpperCase());
+  addDiagCard(cards, 'LoRa (LLCC68)', 'HSPI / 915 MHz', r.lora === 'ok' ? 'pass' : 'nc', r.lora === 'ok' ? 'OK' : 'N/C');
+  addDiagCard(cards, 'NFC (PN532)', 'FSPI / 13.56 MHz', r.nfc === 'ok' ? 'pass' : 'nc', r.nfc === 'ok' ? 'OK' : 'N/C');
+  addDiagCard(cards, 'nRF24', '2.4 GHz', r.nrf24 === 'ok' ? 'pass' : 'nc', r.nrf24 === 'ok' ? 'OK' : 'N/C');
+  addDiagCard(cards, 'IR TX/RX', 'GPIO38 / GPIO39', r.ir === 'ok' ? 'pass' : 'nc', r.ir === 'ok' ? 'OK' : 'N/C');
+  openTab('device');
+}
+
+function renderJammerReport(j: any) {
+  const banner = document.getElementById('jammerBanner');
+  const title = document.getElementById('jammerTitle');
+  const detail = document.getElementById('jammerDetail');
+  const modeBadge = document.getElementById('jammerModeBadge');
+  const dutyBadge = document.getElementById('jammerDutyBadge');
+  const grid = document.getElementById('jammerBandsGrid');
+  const log = document.getElementById('jammerLog');
+
+  const mode: string = j.mode || 'clear';
+  const thresh: number = j.thresh ?? -62;
+  const isAlert = mode === 'targeted' || mode === 'sweep';
+
+  if (banner) banner.className = `diag-banner ${isAlert ? 'fail' : ''}`;
+  if (title) {
+    title.textContent = mode === 'sweep'
+      ? '⚠ SWEEP / BARRAGE JAMMER DETECTED'
+      : mode === 'targeted'
+        ? '⚠ TARGETED JAMMER DETECTED'
+        : 'SPECTRUM CLEAR — NO JAMMING';
+    title.style.color = mode === 'sweep' || mode === 'targeted' ? 'var(--danger)' : 'var(--green)';
+  }
+  if (detail) detail.textContent = j.detail || '';
+  if (modeBadge) {
+    modeBadge.className = `badge ${mode === 'clear' ? 'pass' : (mode === 'sweep' ? 'warn' : 'fail')}`;
+    modeBadge.textContent = mode.toUpperCase();
+  }
+  if (dutyBadge) {
+    dutyBadge.className = `badge ${(j.sub_duty || 0) >= 60 ? 'fail' : 'pass'}`;
+    dutyBadge.textContent = `${j.sub_duty ?? 0}% duty · ${j.sweep_hops ?? 0} hops`;
+  }
+
+  if (Array.isArray(j.bins) && jammerChart) {
+    jammerChart.data.labels = JAM_SUB_LABELS;
+    jammerChart.data.datasets[0].data = j.bins.map((v: number) => [-115, Math.max(-115, v)]) as any;
+    jammerChart.data.datasets[0].backgroundColor = j.bins.map((v: number) =>
+      v >= thresh ? 'rgba(239, 68, 68, 0.92)' : (v >= thresh - 10 ? 'rgba(255, 159, 28, 0.85)' : 'rgba(0, 255, 102, 0.75)')
+    ) as any;
+    jammerChart.update('none');
+  }
+
+  const b = j.bands || {};
+  if (grid) {
+    grid.innerHTML = '';
+    const bandBadge = (dbm: number): ['pass' | 'fail' | 'warn', string] =>
+      dbm >= thresh ? ['fail', `JAM ${dbm}dBm`] : (dbm >= thresh - 10 ? ['warn', `${dbm}dBm`] : ['pass', `${dbm}dBm`]);
+
+    const [s315, t315] = bandBadge(b.sub315 ?? -105);
+    addDiagCard(grid, '315 MHz ISM (303–345)', 'Garage / Fob / Security', s315, t315);
+
+    const [s433, t433] = bandBadge(b.sub433 ?? -105);
+    addDiagCard(grid, '433 MHz ISM (390–463)', `Duty ${j.sub_duty ?? 0}% · Remotes / GMRS`, s433, t433);
+
+    const [s915, t915] = bandBadge(b.sub915 ?? -105);
+    addDiagCard(grid, '868 / 915 MHz Sub-GHz', 'ISM / Telemetry / Drone link', s915, t915);
+
+    if (b.lora !== undefined && b.lora > -125) {
+      const [sL, tL] = bandBadge(b.lora);
+      addDiagCard(grid, 'LoRa CSS (868–923 MHz)', 'LLCC68 ambient noise floor', sL, tL);
+    } else {
+      addDiagCard(grid, 'LoRa CSS (LLCC68)', 'Radio standby / N/C', 'nc', 'N/C');
+    }
+
+    const wifiJam = (b.wifi_deauth ?? 0) >= 4;
+    addDiagCard(grid, 'Wi-Fi 2.4 GHz (Ch 1–13)', `Deauth frames: ${b.wifi_deauth ?? 0} · Peak ${b.wifi_peak ?? -95} dBm`, wifiJam ? 'fail' : 'pass', wifiJam ? 'DEAUTH!' : 'CLEAR');
+
+    const bleJam = (b.ble_spam ?? 0) >= 6;
+    addDiagCard(grid, 'BLE 2.4 GHz (Ch 37/38/39)', `Adv spam score: ${b.ble_spam ?? 0}`, bleJam ? 'fail' : 'pass', bleJam ? 'SPAM!' : 'CLEAR');
+
+    if ((b.nrf_hot ?? -1) >= 0) {
+      const nrfState = b.nrf_hot >= 16 ? 'warn' : (b.nrf_hot >= 4 ? 'fail' : 'pass');
+      addDiagCard(grid, 'nRF24 Raw 2.4 GHz (126ch)', `${b.nrf_hot} ch > -64 dBm RPD`, nrfState, b.nrf_hot >= 4 ? `${b.nrf_hot} HOT` : 'CLEAR');
+    } else {
+      addDiagCard(grid, 'nRF24 Raw 2.4 GHz', 'Optional module N/C', 'nc', 'N/C');
+    }
+
+    const irJam = (b.ir_duty ?? 0) >= 75;
+    const nfcJam = (b.nfc_ext ?? 0) === 1;
+    addDiagCard(
+      grid,
+      'NFC 13.56 MHz & IR 38 kHz',
+      `NFC ext field: ${nfcJam ? 'ACTIVE' : 'off'} · IR carrier: ${b.ir_duty ?? 0}%`,
+      irJam || nfcJam ? 'fail' : 'pass',
+      irJam ? 'IR JAM' : (nfcJam ? 'HF FIELD' : 'CLEAR')
+    );
+  }
+
+  if (isAlert) {
+    const line = `[${new Date().toLocaleTimeString()}] ${mode.toUpperCase()}: ${j.detail}`;
+    jammerAlerts.push(line);
+    if (jammerAlerts.length > 40) jammerAlerts.shift();
+    if (log) log.textContent = jammerAlerts.slice().reverse().join('\n');
+    setMascot(mode === 'sweep' ? 'SWEEP JAM!' : 'JAM ALERT!', `( ⊙_⊙ )! ${j.detail}`, false);
+    toast(`⚠ ${j.detail}`);
+  } else if (log && jammerAlerts.length === 0) {
+    log.textContent = `[${new Date().toLocaleTimeString()}] CLEAR — ${j.detail}`;
+  }
+}
+
+const OUI_TABLE: Record<string, string> = {
+  'DC:A6:32': 'RaspberryPi', 'B8:27:EB': 'RaspberryPi', 'D8:3A:DD': 'RaspberryPi',
+  '24:0A:C4': 'Espressif', '30:AE:A4': 'Espressif', '7C:9E:BD': 'Espressif', '1C:DB:D4': 'Espressif',
+  '80:E1:26': 'Flipper/ST', '0C:FA:22': 'Flipper', 'D0:B5:C2': 'Apple',
+  'F0:18:98': 'Apple', 'A4:83:E7': 'Apple', '3C:22:FB': 'Apple', '28:CF:E9': 'Apple',
+  '3C:5A:B4': 'Google', '54:60:09': 'Google', 'DC:EF:CA': 'Google',
+  'B0:70:2D': 'Samsung', 'CC:07:AB': 'Samsung', '50:85:69': 'Samsung',
+  'C0:25:E9': 'TP-Link', '50:C7:BF': 'TP-Link', 'A4:2B:B0': 'TP-Link',
+  'A0:04:60': 'Netgear', '20:4E:7F': 'Netgear', '48:F1:7F': 'Intel',
+};
+
+function lookupOui(mac: string): string {
+  const id = resolveIdentity('wifi', mac);
+  return id.vendor || (mac || '').toUpperCase().trim().slice(0, 8) || 'Unknown';
+}
+
+function classifyBleDevice(d: BleDiscoveredItem): string {
+  const m = (d.manuf || '').toUpperCase();
+  const s = (d.svc || '').toUpperCase();
+  const n = (d.name || '').toUpperCase();
+  if (n.includes('SHARKFAP') || s.includes('FE60')) return 'Flipper SharkFAP';
+  if (m.startsWith('4C001219')) return 'AirTag';
+  if (m.startsWith('4C0007')) return 'FindMy / Audio';
+  if (m.startsWith('4C000215')) return 'iBeacon';
+  if (s.includes('FEED')) return 'Tile Tracker';
+  if (s.includes('FD5A')) return 'Samsung SmartTag';
+  if (m.startsWith('060001')) return 'MS SwiftPair';
+  return '';
+}
+
+function decodeSubGhzPacket(p: SnifferPkt): string {
+  if (p.mod === 'LoRa' && p.data && p.data.length >= 10) {
+    if (p.net === 'LoRaWAN') {
+      const mhdr = parseInt(p.data.slice(0, 2), 16);
+      const mtypes = ['JoinReq', 'JoinAcc', 'UnconfUp', 'UnconfDn', 'ConfUp', 'ConfDn', 'RFU', 'Prop'];
+      const devAddr = p.data.slice(8, 10) + p.data.slice(6, 8) + p.data.slice(4, 6) + p.data.slice(2, 4);
+      return `LoRaWAN ${(mtypes[(mhdr >> 5) & 7] || 'Frame')} DevAddr=${devAddr} SNR=${p.snr ?? '?'}`;
+    }
+    if (p.net === 'Meshtastic' && p.data.length >= 16) {
+      return `Meshtastic To=${p.data.slice(0, 8)} From=${p.data.slice(8, 16)} SNR=${p.snr ?? '?'}`;
+    }
+    return `LoRa ${p.net || 'CSS'} SNR=${p.snr ?? '?'}`;
+  }
+  if (p.timings && p.timings.length >= 6) {
+    const pos = p.timings.filter((v) => v > 0);
+    const mn = pos.length ? Math.min(...pos) : 0;
+    const mx = pos.length ? Math.max(...pos) : 0;
+    const ratio = mn > 0 ? (mx / mn) : 0;
+    if (mn >= 220 && mn <= 550 && ratio >= 2.3 && ratio <= 3.9) return `Princeton / EV1527 OOK (~${mn}us)`;
+    if (mn >= 200 && mn <= 420 && ratio >= 1.7 && ratio <= 2.3) return `CAME / Nice FLO OOK (~${mn}us)`;
+    return `Raw OOK (${p.timings.length} edges, ${mn}..${mx}us)`;
+  }
+  if (p.data && p.data.length >= 16 && p.len <= 10) return 'KeeLoq / Fixed 64-bit Frame';
+  return `${p.mod} Carrier / Telemetry`;
+}
+
+function drawPulseWaveCanvas(timings: number[] | undefined, hex: string) {
+  const cv = document.getElementById('pulseWaveCanvas') as HTMLCanvasElement | null;
+  if (!cv) return;
+  const w = cv.clientWidth || 300;
+  const h = cv.clientHeight || 74;
+  if (cv.width !== w) cv.width = w;
+  if (cv.height !== h) cv.height = h;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  ctx.fillStyle = '#08120d';
+  ctx.fillRect(0, 0, w, h);
+
+  let pulses = timings && timings.length > 0 ? timings : [];
+  if (pulses.length === 0 && hex) {
+    // Reconstruct NRZ digital bit pulses from hex bytes so bytes visualize as waveform
+    const synth: number[] = [];
+    for (let i = 0; i < Math.min(hex.length, 16); i++) {
+      const nib = parseInt(hex[i], 16) || 0;
+      for (let b = 3; b >= 0; b--) {
+        const bit = (nib >> b) & 1;
+        synth.push(bit ? 400 : -400);
+      }
+    }
+    pulses = synth;
+  }
+  if (pulses.length === 0) {
+    ctx.fillStyle = '#4d7c5f';
+    ctx.font = '11px monospace';
+    ctx.fillText('No timing/pulse samples for this packet', 10, h / 2 + 4);
+    return;
+  }
+
+  const totalDur = pulses.reduce((acc, v) => acc + Math.max(80, Math.abs(v)), 0) || 1;
+  ctx.strokeStyle = '#3dff8f';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  let x = 4;
+  const yHi = 14;
+  const yLo = h - 14;
+  let prevY = pulses[0] > 0 ? yHi : yLo;
+  ctx.moveTo(x, prevY);
+  for (const dur of pulses) {
+    const y = dur > 0 ? yHi : yLo;
+    if (y !== prevY) { ctx.lineTo(x, y); prevY = y; }
+    x += (Math.max(80, Math.abs(dur)) / totalDur) * (w - 8);
+    ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+function drawSubghzWaterfall(sortedKeys: string[], r1: Map<string, number>, r2: Map<string, number>) {
+  const cv = document.getElementById('subghzWaterfallCanvas') as HTMLCanvasElement | null;
+  if (!cv || sortedKeys.length === 0) return;
+  const w = cv.clientWidth || 300;
+  const h = cv.clientHeight || 82;
+  if (cv.width !== w) cv.width = w;
+  if (cv.height !== h) cv.height = h;
+  const row = sortedKeys.map((k) => Math.max(r1.get(k) ?? -115, r2.get(k) ?? -115));
+  waterfallRows.unshift(row);
+  if (waterfallRows.length > 26) waterfallRows.length = 26;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  ctx.fillStyle = '#030806';
+  ctx.fillRect(0, 0, w, h);
+  const rh = Math.max(2, h / 26);
+  const cw = Math.max(2, w / Math.max(1, row.length));
+  waterfallRows.forEach((r, ri) => {
+    const y = ri * rh;
+    r.forEach((rssi, ci) => {
+      const norm = Math.max(0, Math.min(1, (rssi + 110) / 70));
+      const hue = Math.round(220 - norm * 220);
+      ctx.fillStyle = `hsl(${hue}, 90%, ${Math.round(14 + norm * 44)}%)`;
+      ctx.fillRect(ci * cw, y, Math.ceil(cw), Math.ceil(rh));
+    });
+  });
+}
+
+function renderWifiClientsAndEapol() {
+  const list = document.getElementById('wifiClientsList');
+  const badge = document.getElementById('wifiClientCountBadge');
+  const eBadge = document.getElementById('wcapEapolBadge');
+  const clients = new Map<string, { bssid: string; ch: number; rssi: number; eapol: boolean; count: number }>();
+  let eapolHits = 0;
+
+  for (const f of wifiCapFrames) {
+    const isEapol = (f.hex || '').toUpperCase().includes('888E') || (f.info || '').includes('EAPOL');
+    if (isEapol) eapolHits++;
+    const src = (f.src || '').toUpperCase();
+    if (!src || src === 'FF:FF:FF:FF:FF:FF' || src === '00:00:00:00:00:00') continue;
+    const prev = clients.get(src);
+    const dst = (f.dst || '').toUpperCase();
+    const targetBssid = dst !== 'FF:FF:FF:FF:FF:FF' ? dst : (prev?.bssid || '(Probe Broadcast)');
+    clients.set(src, {
+      bssid: targetBssid,
+      ch: f.ch || prev?.ch || 0,
+      rssi: f.rssi ?? prev?.rssi ?? -90,
+      eapol: Boolean(prev?.eapol || isEapol),
+      count: (prev?.count || 0) + 1,
+    });
+  }
+  if (eBadge) {
+    eBadge.textContent = `${eapolHits} EAPOL`;
+    eBadge.className = eapolHits > 0 ? 'badge warn' : 'badge nc';
+  }
+  if (badge) badge.textContent = `${clients.size} STAs`;
+  if (!list) return;
+  if (clients.size === 0) {
+    list.innerHTML = '<div class="diag-detail">Capture frames or scan APs to resolve MAC vendors, client associations &amp; EAPOL/PMKID hits.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  Array.from(clients.entries()).slice(-25).reverse().forEach(([sta, info]) => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const vendor = lookupOui(sta);
+    row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="badge ${info.eapol ? 'warn' : 'pass'}"></span>`;
+    row.querySelector('.list-title')!.textContent = `${sta} (${vendor})`;
+    row.querySelector('.list-sub')!.textContent = `→ ${info.bssid} · ch${info.ch} · ${info.count} pkts`;
+    row.querySelector('.badge')!.textContent = info.eapol ? 'EAPOL' : `${info.rssi}dBm`;
+    list.appendChild(row);
+  });
+}
+
+function openBleAddModal(item: BleDiscoveredItem) {
+  blePendingAddItem = item;
+  const modal = document.getElementById('bleAddBtnModal');
+  const preview = document.getElementById('bleAddPktPreview');
+  const remInput = document.getElementById('bleAddRemoteName') as HTMLInputElement | null;
+  const btnInput = document.getElementById('bleAddButtonName') as HTMLInputElement | null;
+  const profSel = document.getElementById('bleProfSelect') as HTMLSelectElement | null;
+  const profName = document.getElementById('bleProfName') as HTMLInputElement | null;
+  if (preview) {
+    preview.textContent = `MAC: ${item.addr || 'unknown'} · ${item.rssi} dBm · RAW: ${item.raw || item.manuf || item.name || '(empty)'}`;
+  }
+  if (remInput) {
+    remInput.value = (profSel?.value || profName?.value || 'My BLE Remote').trim() || 'My BLE Remote';
+  }
+  if (btnInput) {
+    btnInput.value = '';
+  }
+  modal?.classList.add('open');
+  window.setTimeout(() => btnInput?.focus(), 60);
+}
+
+function closeBleAddModal() {
+  blePendingAddItem = null;
+  document.getElementById('bleAddBtnModal')?.classList.remove('open');
+}
+
+function renderBleDeviceList() {
+  const list = document.getElementById('bleList');
+  const badge = document.getElementById('bleCountBadge');
+  const filter = ((document.getElementById('bleFilterInput') as HTMLInputElement | null)?.value || '').trim().toUpperCase();
+  const filtered = bleDiscoveredCache
+    .filter((d) => d.rssi >= bleRssiThreshold)
+    .filter((d) => !filter || `${d.name} ${d.addr} ${d.manuf} ${d.raw} ${d.svc}`.toUpperCase().includes(filter))
+    .filter((d) => {
+      if (bleIdFilter === 'all') return true;
+      const id = resolveIdentity('ble', d.addr, { broadcastName: d.name, manufHex: d.manuf, fingerprint: classifyBleDevice(d) });
+      if (bleIdFilter === 'named') return id.source === 'ALIAS' || id.source === 'BROADCAST' || id.source === 'MODEL';
+      if (bleIdFilter === 'vendor') return id.source === 'VENDOR';
+      if (bleIdFilter === 'random') return id.randomized;
+      return true;
+    })
+    .sort((a, b) => b.rssi - a.rssi);
+
+  if (badge) {
+    badge.textContent = `${bleRecording ? 'REC · ' : ''}${filtered.length}/${bleDiscoveredCache.length} pkts`;
+    badge.className = bleRecording ? 'badge warn' : (filtered.length > 0 ? 'badge pass' : 'badge nc');
+  }
+  if (!list) return;
+  if (filtered.length === 0) {
+    list.innerHTML = `<div class="diag-detail">No packets ≥ ${bleRssiThreshold} dBm yet. Tap ● Start Recording, hold your remote close, or lower the threshold slider.</div>`;
+    return;
+  }
+
+  list.innerHTML = '';
+  filtered.forEach((d) => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const tracker = classifyBleDevice(d);
+    const ident = resolveIdentity('ble', d.addr, { broadcastName: d.name, manufHex: d.manuf, fingerprint: tracker });
+    const label = ident.name;
+    const rawPreview = `[${ident.source}] ${ident.vendor !== 'Unknown' ? `${ident.vendor} · ` : ''}${tracker ? `[${tracker}] ` : ''}${d.gov ? `[match: ${d.gov.why}] ` : ''}${d.raw ? `RAW: ${d.raw.slice(0, 22)}${d.raw.length > 22 ? '…' : ''}` : (d.manuf || '')} · ${d.rssi}dBm`;
+    row.innerHTML = `
+      <div class="list-main">
+        <div class="list-title"></div>
+        <div class="list-sub"></div>
+      </div>
+      <div class="row" style="gap:5px;flex-shrink:0">
+        <button class="btn sm amber" data-act="test" style="min-height:28px;padding:3px 8px">⚡ Test</button>
+        <button class="btn sm primary" data-act="add" style="min-height:28px;padding:3px 8px">+ Add</button>
+        <button class="btn sm danger" data-act="del" style="min-width:36px;padding:0 8px" title="Remove">✕</button>
+      </div>
+    `;
+    row.querySelector('.list-title')!.textContent = `${label} (${d.addr})`;
+    row.querySelector('.list-sub')!.textContent = rawPreview;
+    const bleGov = govBadge(d.gov);
+    if (bleGov) row.querySelector('.list-main')!.prepend(bleGov);
+
+    (row.querySelector('[data-act="test"]') as HTMLButtonElement).onclick = (ev) => {
+      ev.stopPropagation();
+      toast(`⚡ Testing 1× @ MAX power (${d.raw ? `${d.raw.length / 2}B` : label})`);
+      sendCmd('ble.blast', {
+        raw_hex: d.raw || '',
+        manufacturer: d.manuf || '',
+        service_uuid: d.svc || '',
+        name: d.name && d.name !== '(no name)' ? d.name : '',
+        mac: d.addr || '',
+        spoof_mac: false,
+        goes: 1,
+        max_power: true,
+      });
+    };
+
+    (row.querySelector('[data-act="add"]') as HTMLButtonElement).onclick = (ev) => {
+      ev.stopPropagation();
+      openBleAddModal(d);
+    };
+
+    (row.querySelector('[data-act="del"]') as HTMLButtonElement).onclick = (ev) => {
+      ev.stopPropagation();
+      bleDiscoveredCache = bleDiscoveredCache.filter((x) => !(x.addr === d.addr && x.raw === d.raw));
+      renderBleDeviceList();
+    };
+
+    row.onclick = () => {
+      (document.getElementById('bleEmuRaw') as HTMLInputElement).value = d.raw || '';
+      (document.getElementById('bleEmuName') as HTMLInputElement).value = d.name && d.name !== '(no name)' ? d.name : '';
+      (document.getElementById('bleEmuManuf') as HTMLInputElement).value = d.manuf || '';
+      (document.getElementById('bleEmuUuid') as HTMLInputElement).value = d.svc || '';
+      (document.getElementById('bleEmuMac') as HTMLInputElement).value = d.addr || '';
+      const gattEl = document.getElementById('bleGattMac') as HTMLInputElement | null;
+      if (gattEl) gattEl.value = d.addr || '';
+      toast('Loaded packet into Manual Blaster');
+    };
+    list.appendChild(row);
+  });
+}
+
+function renderSnifferList() {
+  const list = document.getElementById('snifferList');
+  const badge = document.getElementById('snifferCountBadge');
+  if (badge) badge.textContent = `${snifferPackets.length} pkts`;
+  if (!list) return;
+  if (snifferPackets.length === 0) {
+    list.innerHTML = '<div class="diag-detail">Tap ● Sniff to capture packets. Tap any row to inspect &amp; replay.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  snifferPackets.slice(-60).reverse().forEach((p, revIdx) => {
+    const idx = snifferPackets.length - 1 - revIdx;
+    const row = document.createElement('div');
+    row.className = `list-row ${idx === selectedPktIdx ? 'selected' : ''}`;
+    const guess = decodeSubGhzPacket(p);
+    row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="badge pass">${p.rssi} dBm</span>`;
+    row.querySelector('.list-title')!.textContent = `${p.freq.toFixed(2)} MHz · ${p.net || p.mod} · ${p.len}B`;
+    row.querySelector('.list-sub')!.textContent = `${guess} · ${p.data.slice(0, 24) || (p.timings?.length ? `${p.timings.length} pulses` : '(carrier)')}`;
+    row.onclick = () => {
+      selectedPktIdx = idx;
+      renderSnifferList();
+      renderInspector();
+    };
+    list.appendChild(row);
+  });
+}
+
+function renderInspector() {
+  const el = document.getElementById('snifferInspector');
+  if (!el) return;
+  const p = snifferPackets[selectedPktIdx];
+  if (!p) {
+    drawPulseWaveCanvas(undefined, '');
+    el.textContent = 'Select a captured packet to inspect bytes.';
+    return;
+  }
+  drawPulseWaveCanvas(p.timings, p.data);
+  const bytes: number[] = [];
+  for (let i = 0; i + 1 < p.data.length; i += 2) {
+    bytes.push(parseInt(p.data.slice(i, i + 2), 16));
+  }
+  let body = '';
+  if (inspectorMode === 'hex') {
+    body = bytes.map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' ') || '(empty)';
+  } else if (inspectorMode === 'bin') {
+    body = bytes.map((b) => b.toString(2).padStart(8, '0')).join(' ') || '(empty)';
+  } else {
+    body = bytes.map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join('') || '(empty)';
+  }
+  const timingsLine = p.timings?.length ? `\nTimings (us): ${p.timings.join(', ')}` : '';
+  el.textContent = `Freq: ${p.freq.toFixed(2)} MHz | Mod: ${p.net || p.mod} | RSSI: ${p.rssi} dBm | Len: ${p.len}B\nDecode: ${decodeSubGhzPacket(p)}${timingsLine}\n\n${body}`;
+}
+
+function renderWcapInspector() {
+  const log = document.getElementById('wcapLog');
+  if (!log) return;
+  const f = wifiCapFrames[selectedWcapIdx];
+  if (!f) {
+    log.textContent = 'Select a captured frame above to inspect payload, SSID, and hex bytes.';
+    return;
+  }
+  const hx = f.hex || '';
+  const bytes: number[] = [];
+  for (let i = 0; i + 1 < hx.length; i += 2) {
+    bytes.push(parseInt(hx.slice(i, i + 2), 16));
+  }
+  const hexLines = bytes.map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' ') || '(header only)';
+  const ascii = bytes.map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join('') || '';
+  log.textContent =
+    `${f.info || f.proto} | Ch ${f.ch} | ${f.rssi} dBm | ${f.len}B\n` +
+    `Src: ${f.src} -> Dst: ${f.dst}\n` +
+    `HEX (${bytes.length}B): ${hexLines}\n` +
+    (ascii ? `TXT: ${ascii}` : '');
+}
+
+function renderWifiCaptureLog() {
+  const filter = ((document.getElementById('wcapFilter') as HTMLInputElement)?.value || '').trim().toUpperCase();
+  const listEl = document.getElementById('wcapList');
+  const badge = document.getElementById('wcapCountBadge');
+  const matched = filter
+    ? wifiCapFrames.map((f, i) => ({ f, i })).filter(({ f }) => `${f.proto} ${f.info || ''} ${f.src} ${f.dst} CH${f.ch}`.toUpperCase().includes(filter))
+    : wifiCapFrames.map((f, i) => ({ f, i }));
+  if (badge) badge.textContent = `${matched.length} frames`;
+  if (!listEl) return;
+  if (matched.length === 0) {
+    listEl.innerHTML = '<div class="diag-detail">No matching 802.11 frames yet.</div>';
+    renderWcapInspector();
+    return;
+  }
+  listEl.innerHTML = '';
+  matched.slice(-30).reverse().forEach(({ f, i }) => {
+    const row = document.createElement('div');
+    row.className = `list-row ${i === selectedWcapIdx ? 'selected' : ''}`;
+    row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="badge pass"></span>`;
+    row.querySelector('.list-title')!.textContent = `[ch${f.ch}] ${f.info || f.proto} (${f.len}B)`;
+    row.querySelector('.list-sub')!.textContent = `${f.src} → ${f.dst}`;
+    row.querySelector('.badge')!.textContent = `${f.rssi}dBm`;
+    row.onclick = () => {
+      selectedWcapIdx = i;
+      renderWifiCaptureLog();
+      renderWcapInspector();
+    };
+    listEl.appendChild(row);
+  });
+  renderWcapInspector();
+  renderWifiClientsAndEapol();
+}
+
+function renderSavedNfc() {
+  const el = document.getElementById('nfcSavedList');
+  if (!el) return;
+  const saved: { uid: string; ts: string }[] = JSON.parse(localStorage.getItem(SAVED_NFC_KEY) || '[]');
+  if (saved.length === 0) {
+    el.innerHTML = '<div class="diag-detail">Scanned tags save here automatically.</div>';
+    return;
+  }
+  el.innerHTML = '';
+  saved.slice(-20).reverse().forEach((t) => {
+    const row = document.createElement('div');
+    const nfcId = resolveIdentity('nfc', t.uid);
+    row.className = 'list-row';
+    row.innerHTML = `<div class="list-main"><div class="list-title">${nfcId.name}</div><div class="list-sub">${t.uid.toUpperCase()} · ${nfcId.vendor} [${nfcId.source}] · ${t.ts} · tap to load</div></div><span class="badge pass">LOAD</span>`;
+    row.onclick = () => {
+      (document.getElementById('nfcEmuText') as HTMLInputElement).value = t.uid.slice(0, 8).toUpperCase();
+      toast(`Loaded ${t.uid.toUpperCase()}`);
+    };
+    el.appendChild(row);
+  });
+}
+
+function renderSavedIr() {
+  const el = document.getElementById('irSavedList');
+  if (!el) return;
+  const saved: { proto: string; addr: number; cmd: number; raw: string; ts: string }[] = JSON.parse(localStorage.getItem(SAVED_IR_KEY) || '[]');
+  if (saved.length === 0) {
+    el.innerHTML = '<div class="diag-detail">Learned IR codes save here — tap any row to repeat TX.</div>';
+    return;
+  }
+  el.innerHTML = '';
+  saved.slice(-20).reverse().forEach((s) => {
+    const row = document.createElement('div');
+    const irId = resolveIdentity('ir', `${s.proto}:${s.addr}`, { broadcastName: `${s.proto} · addr=${s.addr} cmd=${s.cmd}` });
+    row.className = 'list-row';
+    row.innerHTML = `<div class="list-main"><div class="list-title">${irId.name}</div><div class="list-sub">${s.raw} · ${s.ts} [${irId.source}]</div></div><span class="badge warn">REPEAT</span>`;
+    row.onclick = () => {
+      sendCmd('ir.send', { proto: s.proto, addr: s.addr, cmd: s.cmd });
+      toast(`Repeated IR cmd=${s.cmd}`);
+    };
+    el.appendChild(row);
+  });
+}
+
+// ── Incoming BLE / Radio Notification Router ────────────────────────────────
+function handleIncomingPayload(raw: any) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('PROTO:')) return;
+    if (!trimmed.startsWith('{')) {
+      isConnected = true;
+      updateBlePill();
+      if (trimmed.includes('paired:yes') || trimmed.includes('pair:ok')) {
+        toast('SharkOS Paired — LED Green!');
+        setMascot('PAIRED', '( ★‿★ ) authenticated with SharkOS!', true);
+      } else if (trimmed.startsWith('ERROR:')) {
+        toast(trimmed);
+      } else {
+        toast(`ESP32: ${trimmed}`);
+      }
+      return;
+    }
+    try { obj = JSON.parse(trimmed); } catch { return; }
+  }
+  if (!obj || typeof obj !== 'object') return;
+
+  isConnected = true;
+  updateBlePill();
+
+  if (obj.sys_stop || obj.scan_stopped) {
+    return;
+  }
+  if (obj.subghz_tx) {
+    toast(obj.subghz_tx.ok ? 'Sub-GHz packet transmitted!' : `TX failed: ${obj.subghz_tx.err || 'err'}`);
+    return;
+  }
+  if (obj.nrf_error) {
+    toast(String(obj.nrf_error));
+    return;
+  }
+  if (obj.sys_restart) {
+    isConnected = false;
+    updateBlePill();
+    setMascot('REBOOTING', '( ⊙_⊙ ) ESP32 rebooting — reconnect in ~6s', false);
+    toast('ESP32 Rebooting...');
+    return;
+  }
+  if (obj.boot_diag) {
+    showBootDiag(obj);
+    return;
+  }
+  if (obj.cell) {
+    upsertLteCell(obj.cell);
+    return;
+  }
+  if (obj.cell_scan_summary) {
+    clearRadioDarkCountdown();
+    const sm = obj.cell_scan_summary;
+    const el = document.getElementById('lteSummaryText');
+    if (el) {
+      el.textContent = sm.ok
+        ? `Last window: ${sm.cells} cell(s), ${sm.points} pts, ${sm.seconds}s, xtal ${sm.xtal_ppb} ppb`
+        : `Scan error: ${sm.error || 'failed'}`;
+    }
+    toast(sm.ok ? `LTE scan done: ${sm.cells} cell(s)` : `LTE scan failed: ${sm.error || 'error'}`);
+    return;
+  }
+  if (obj.cell_scan_status) {
+    const st = obj.cell_scan_status;
+    if (st.phase === 'radio_dark') {
+      startRadioDarkCountdown(Number(st.window_s) || 30);
+    } else if (st.phase === 'idle') {
+      clearRadioDarkCountdown();
+    }
+    const badge = document.getElementById('ltePhaseBadge');
+    if (badge) {
+      const ph = String(st.phase || 'idle').toUpperCase();
+      badge.textContent = ph;
+      badge.className = st.phase === 'radio_dark' ? 'badge warn' : (st.cells > 0 ? 'badge pass' : 'badge nc');
+    }
+    const el = document.getElementById('lteSummaryText');
+    if (el) {
+      el.textContent = `Phase: ${st.phase} · Buffered: ${st.cells} cell(s) · Window: ${st.window_s}s · Xtal: ${st.xtal_ppb} ppb`;
+    }
+    return;
+  }
+  if (obj.cell_scan) {
+    const cs = obj.cell_scan;
+    if (cs.started === false) {
+      clearRadioDarkCountdown();
+      toast(`LTE scan rejected: ${cs.error || 'error'}`);
+    } else if (cs.started) {
+      const winEl = document.getElementById('lteWindowInput') as HTMLInputElement | null;
+      startRadioDarkCountdown(parseInt(winEl?.value || '30', 10) || 30);
+      toast(`LTE scan started (${cs.scope}, BLE drops briefly)`);
+    } else if (cs.stopping) toast('LTE scan stopping after current window');
+    return;
+  }
+  if (obj.uplink_sweep) {
+    renderLteUplink(obj.uplink_sweep);
+    return;
+  }
+  if (obj.spectrum_summary) {
+    const sp = obj.spectrum_summary;
+    const badge = document.getElementById('sdrSpecBadge');
+    const meta = document.getElementById('sdrSpecMeta');
+    if (sp.error) {
+      if (badge) { badge.textContent = 'ERR'; badge.className = 'badge fail'; }
+      if (meta) meta.textContent = `Spectrum sweep error: ${sp.error}`;
+      toast(`Spectrum error: ${sp.error}`);
+    } else if (Array.isArray(sp.pts)) {
+      if (badge) { badge.textContent = `PEAK ${sp.peak_mhz} MHz`; badge.className = 'badge pass'; }
+      if (meta) meta.textContent = `Range ${sp.lo}–${sp.hi} MHz (step ${sp.step}) · peak ${sp.peak_db} dBFS @ ${sp.peak_mhz} MHz · floor ${sp.floor_db} dBFS (relative)`;
+      renderLteUplink({ band: 0, lo: sp.lo, hi: sp.hi, peak_mhz: sp.peak_mhz, peak_db: sp.peak_db, floor_db: sp.floor_db, delta_db: Number((sp.peak_db - sp.floor_db).toFixed(1)), pts: sp.pts });
+      toast(`Spectrum: peak ${sp.peak_mhz} MHz (${sp.peak_db} dBFS)`);
+    }
+    return;
+  }
+  if (obj.cell_xtal) {
+    const el = document.getElementById('lteParityMeta');
+    if (el) el.textContent = `Crystal: ${obj.cell_xtal.ppb} ppb (${obj.cell_xtal.stored ? 'stored in NVS' : 'uncalibrated'})`;
+    toast(`Xtal: ${obj.cell_xtal.ppb} ppb`);
+    return;
+  }
+  if (obj.cell_selftest) {
+    toast('NoModem self-test started (~67s, BLE drops briefly)');
+    return;
+  }
+  if (obj.cell_lock) {
+    toast(obj.cell_lock.started ? `Lock meter started @ ${obj.cell_lock.mhz} MHz` : (obj.cell_lock.stopping ? 'Lock meter stopping' : `Lock error: ${obj.cell_lock.error}`));
+    return;
+  }
+  if (obj.tx_power) {
+    applyTxPowerUi(obj.tx_power);
+    return;
+  }
+  if (obj.tx_power_error) {
+    toast(`TX Power error: ${obj.tx_power_error}`);
+    return;
+  }
+  if (obj.device_status) {
+    showDeviceStatus(obj);
+    return;
+  }
+  if (obj.jammer_detect) {
+    renderJammerReport(obj.jammer_detect);
+    return;
+  }
+  if (obj.ble_emulate) {
+    const b = obj.ble_emulate;
+    if (b.active) {
+      toast(b.goes > 0 ? `⚡ Blasting BLE (${b.goes}×)` : 'BLE Emulation Active');
+    } else {
+      toast('BLE Restored to SharkOS');
+    }
+    return;
+  }
+  if (obj.subghz_test) {
+    const pass = obj.overall === 'pass';
+    toast(pass ? 'CC1101 Loopback PASSED!' : 'CC1101 Loopback FAILED');
+    showBootDiag({
+      boot_diag: true,
+      overall: obj.overall,
+      cc1101_1to2: obj.fsk_slow || obj.ask_slow || 'fail',
+      cc1101_2to1: obj.fsk_fast || obj.ask_slow || 'fail',
+      rssi_12: obj.rssi_delta ?? 0,
+      rssi_21: obj.rssi_delta ?? 0,
+      cc_mod: 'Loopback',
+      ble_scan: 'nc',
+      ble_emu: 'nc',
+      wifi_scan: 'nc',
+      lora: obj.lora || 'nc',
+      nfc: 'nc',
+      ir: 'nc',
+      nrf24: 'nc',
+    });
+    openTab('device');
+    return;
+  }
+  if (obj.sys_info) {
+    const box = document.getElementById('sysInfoBox');
+    if (box) {
+      box.classList.remove('hidden');
+      const s = obj.sys_info;
+      box.textContent = `Chip: ${s.chip} @ ${s.freq_mhz} MHz | Flash: ${s.flash_mb} MB\nHeap Free: ${Math.round((s.heap_free || 0) / 1024)} KB / ${Math.round((s.heap_total || 0) / 1024)} KB\nPSRAM Free: ${Math.round((s.psram_free || 0) / 1024)} KB | Uptime: ${s.uptime_s}s`;
+    }
+    toast('System info updated');
+    return;
+  }
+  if (obj.sniffer_packet) {
+    const sp = obj.sniffer_packet;
+    snifferPackets.push(sp);
+    renderSnifferList();
+    invoke('log_signal_external', {
+      signalType: 'subghz',
+      signalJson: JSON.stringify({
+        frequency_mhz: sp.freq, modulation: sp.mod, rssi: sp.rssi,
+        data_length: sp.len, raw_data: sp.data, module_id: sp.module,
+      }),
+    }).catch(() => {});
+    return;
+  }
+  if (obj.type === 'radio-batch' && Array.isArray(obj.signals)) {
+    let bestFreq = '';
+    let bestRssi = -120;
+    for (const s of obj.signals) {
+      if (typeof s.frequency_mhz === 'number' && s.frequency_mhz > 0) {
+        const key = s.frequency_mhz.toFixed(1);
+        const modIdx = Number(s.module ?? obj.module ?? 0);
+        if (modIdx === 1) subghzPointsR2.set(key, s.rssi);
+        else subghzPointsR1.set(key, s.rssi);
+        if (s.rssi > bestRssi) { bestRssi = s.rssi; bestFreq = key; }
+      }
+    }
+    if (subghzChart) {
+      const freqSet = new Set<string>([...subghzPointsR1.keys(), ...subghzPointsR2.keys()]);
+      const sortedKeys = Array.from(freqSet).sort((a, b) => parseFloat(a) - parseFloat(b));
+      subghzChart.data.labels = sortedKeys;
+      subghzChart.data.datasets[0].data = sortedKeys.map((k) => {
+        const v = subghzPointsR1.get(k);
+        return v !== undefined ? [-115, Math.max(-115, v)] : null;
+      }) as any;
+      subghzChart.data.datasets[1].data = sortedKeys.map((k) => {
+        const v = subghzPointsR2.get(k);
+        return v !== undefined ? [-115, Math.max(-115, v)] : null;
+      }) as any;
+      subghzChart.update('none');
+      drawSubghzWaterfall(sortedKeys, subghzPointsR1, subghzPointsR2);
+    }
+    const pb = document.getElementById('subghzPeakBadge');
+    if (pb && bestFreq) { pb.className = 'badge pass'; pb.textContent = `${bestFreq}MHz ${bestRssi}dBm`; }
+    if (bestFreq) {
+      document.getElementById('subghzPeakFreq')!.textContent = Number(bestFreq).toFixed(3);
+      document.getElementById('subghzPeakRssi')!.textContent = String(bestRssi);
+    }
+    return;
+  }
+  if (obj.ap_event) {
+    const ev = obj.ap_event;
+    const line = JSON.stringify({ ...ev, ts_wall: new Date().toISOString() });
+    const title = ev.type === 'DNS_QUERY'
+      ? `DNS -> ${ev.host || '?'}`
+      : (ev.type === 'HTTP_REQ' ? `HTTP ${ev.req || ''}` : `${ev.type || 'AP'} ${ev.mac || ev.ip || ''}`).trim();
+    const sub = ev.host && ev.type === 'HTTP_REQ' ? `Host: ${ev.host}` : (ev.aid ? `AID ${ev.aid}` : (ev.reason ? `Reason ${ev.reason}` : 'AP telemetry'));
+    apPreviewItems.push({
+      ts: new Date().toLocaleTimeString(),
+      title,
+      sub,
+      badge: ev.type || 'AP',
+    });
+    if (apPreviewItems.length > 40) apPreviewItems.splice(0, apPreviewItems.length - 40);
+    renderApPreview();
+    appendApCaptureLines([line]);
+    return;
+  }
+  if (obj.wifi_capture && Array.isArray(obj.wifi_capture.frames)) {
+    const apLines: string[] = [];
+    for (const f of obj.wifi_capture.frames) {
+      wifiCapFrames.push(f);
+      apPreviewItems.push({
+        ts: new Date().toLocaleTimeString(),
+        title: `[ch${f.ch}] ${f.info || f.proto} (${f.len}B)`,
+        sub: `${f.src} → ${f.dst}`,
+        badge: `${f.rssi}dBm`,
+      });
+      apLines.push(JSON.stringify({ ...f, ts_wall: new Date().toISOString() }));
+    }
+    if (wifiCapFrames.length > 500) wifiCapFrames.splice(0, wifiCapFrames.length - 500);
+    if (apPreviewItems.length > 40) apPreviewItems.splice(0, apPreviewItems.length - 40);
+    renderWifiCaptureLog();
+    renderApPreview();
+    appendApCaptureLines(apLines);
+    return;
+  }
+  if (Array.isArray(obj.Networks)) {
+    stopWifiScanTimer();
+    const chSel = parseInt((document.getElementById('wifiChannelFilter') as HTMLSelectElement | null)?.value || '0', 10) || 0;
+    const nets = [...obj.Networks]
+      .filter((n: any) => chSel === 0 || Number(n.ch) === chSel)
+      .sort((a: any, b: any) =>
+        (Number(a.ch) || 99) - (Number(b.ch) || 99) || (Number(b.rssi) || -100) - (Number(a.rssi) || -100)
+      );
+    const list = document.getElementById('wifiList');
+    const badge = document.getElementById('wifiCountBadge');
+    const tBadge = document.getElementById('wifiScanTimeBadge');
+    if (badge) badge.textContent = `${nets.length} APs`;
+    if (tBadge && typeof obj.scan_ms === 'number') {
+      tBadge.className = 'badge pass';
+      tBadge.textContent = `${(obj.scan_ms / 1000).toFixed(1)}s`;
+    }
+    if (list) {
+      list.innerHTML = '';
+      if (nets.length === 0) {
+        list.innerHTML = '<div class="diag-detail">0 APs found on this pass.</div>';
+      }
+      nets.forEach((n: any) => {
+        const row = document.createElement('div');
+        row.className = 'list-row';
+        row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="badge pass"></span>`;
+        const apId = resolveIdentity('wifi', n.bssid || '', { broadcastName: n.ssid || '' });
+        row.querySelector('.list-title')!.textContent = `Ch ${n.ch ?? '?'} · ${apId.name}`;
+        row.querySelector('.list-sub')!.textContent = `${n.bssid || ''} · ${apId.vendor} [${apId.source}]${n.gov ? ` · match: ${n.gov.why}` : ''}`;
+        row.onclick = () => openIdentitySheet('wifi', n.bssid || '', n.ssid || '', `Channel ${n.ch ?? '?'} · ${n.rssi} dBm${n.gov ? ` · GOV: ${n.gov.why}` : ''}`);
+        row.querySelector('.badge')!.textContent = `${n.rssi} dBm`;
+        const apGov = govBadge(n.gov);
+        if (apGov) row.querySelector('.list-main')!.prepend(apGov);
+        list.appendChild(row);
+      });
+    }
+    if (wifiChart) {
+      wifiChart.data.labels = nets.map((n: any) => `ch${n.ch ?? '?'} ${(n.ssid || 'hid').slice(0, 7)}`);
+      wifiChart.data.datasets[0].data = nets.map((n: any) => [-100, Math.max(-100, n.rssi)]) as any;
+      wifiChart.update('none');
+    }
+    updateMediatekApPicker(nets);
+    toast(`Wi-Fi: ${nets.length} APs found`);
+    return;
+  }
+  if (Array.isArray(obj.Devices)) {
+    const incoming: BleDiscoveredItem[] = obj.Devices.map((d: any) => ({
+      name: d.name || '(no name)',
+      addr: d.addr || '',
+      rssi: d.rssi ?? -99,
+      manuf: d.manuf || '',
+      svc: d.svc || '',
+      raw: d.raw || '',
+      gov: d.gov && d.gov.cat ? { cat: String(d.gov.cat), why: String(d.gov.why || '') } : undefined,
+    }));
+    incoming.forEach((item) => {
+      const idx = bleDiscoveredCache.findIndex((x) => x.addr === item.addr && x.raw === item.raw);
+      if (idx >= 0) {
+        bleDiscoveredCache[idx].rssi = item.rssi;
+        if (item.name && item.name !== '(no name)' && bleDiscoveredCache[idx].name === '(no name)') {
+          bleDiscoveredCache[idx].name = item.name;
+        }
+      } else {
+        bleDiscoveredCache.push(item);
+      }
+    });
+    if (bleDiscoveredCache.length > 80) {
+      bleDiscoveredCache = bleDiscoveredCache.slice(-80);
+    }
+    renderBleDeviceList();
+    if (incoming.length > 0) toast(`Recorded ${incoming.length} BLE packet(s)`);
+    return;
+  }
+  if (typeof obj.nrf_sweep === 'string') {
+    const s: string = obj.nrf_sweep;
+    for (let i = 0; i < 126 && i < s.length; i++) {
+      nrfBins[i] = s.charAt(i) === '1' ? 100 : 0;
+    }
+    if (nrfChart) {
+      nrfChart.data.labels = nrfBins.map((_, i) => String(2400 + i));
+      nrfChart.data.datasets[0].data = [...nrfBins];
+      nrfChart.update('none');
+    }
+    return;
+  }
+  if (typeof obj.channel === 'number' && obj.r1 !== undefined) {
+    const ch = Math.max(0, Math.min(125, obj.channel));
+    nrfBins[ch] = obj.r1 ? 100 : 0;
+    if (nrfChart) {
+      nrfChart.data.labels = nrfBins.map((_, i) => String(2400 + i));
+      nrfChart.data.datasets[0].data = [...nrfBins];
+      nrfChart.update('none');
+    }
+    return;
+  }
+  if (typeof obj.analog === 'number' && scopeChart) {
+    const ds = scopeChart.data.datasets[0].data as number[];
+    const lbls = scopeChart.data.labels as string[];
+    ds.push(obj.analog);
+    lbls.push('');
+    if (ds.length > 50) { ds.shift(); lbls.shift(); }
+    scopeChart.update('none');
+    return;
+  }
+  if (obj.Response?.NfcData?.uid) {
+    const uid = String(obj.Response.NfcData.uid);
+    const kind = obj.Response.NfcData.type ? ` (${obj.Response.NfcData.type})` : '';
+    const el = document.getElementById('nfcLog');
+    if (el) el.textContent = `Tag / Phone detected!${kind}\nUID: ${uid.toUpperCase()}`;
+    const saved = JSON.parse(localStorage.getItem(SAVED_NFC_KEY) || '[]');
+    saved.push({ uid, ts: new Date().toLocaleTimeString() });
+    localStorage.setItem(SAVED_NFC_KEY, JSON.stringify(saved.slice(-30)));
+    renderSavedNfc();
+    toast(`NFC${kind}: ${uid.toUpperCase()}`);
+    return;
+  }
+  if (obj.ir_signal) {
+    const ir = obj.ir_signal;
+    const rawHex = `0x${Number(ir.raw || 0).toString(16).toUpperCase()}`;
+    const el = document.getElementById('irLog');
+    if (el) el.textContent = `Captured IR!\nProto=${ir.proto} Addr=${ir.addr} Cmd=${ir.cmd}\nRaw=${rawHex}`;
+    const saved = JSON.parse(localStorage.getItem(SAVED_IR_KEY) || '[]');
+    saved.push({ proto: 'NEC', addr: Number(ir.addr || 0), cmd: Number(ir.cmd || 0), raw: rawHex, ts: new Date().toLocaleTimeString() });
+    localStorage.setItem(SAVED_IR_KEY, JSON.stringify(saved.slice(-25)));
+    renderSavedIr();
+    toast(`Recorded IR cmd=${ir.cmd}`);
+    return;
+  }
+  if (obj.ir_send || obj.ir_universal) {
+    toast('IR Signal Transmitted!');
+    return;
+  }
+  if (obj.wave) {
+    toast(obj.wave.active ? `Wave ${obj.wave.freq_hz} Hz Active` : 'Wave Stopped');
+    return;
+  }
+  if (obj.i2c_scan) {
+    const el = document.getElementById('gpioLog');
+    if (el) el.textContent = `I2C Scan (${obj.i2c_scan.count} found): ${(obj.i2c_scan.devices || []).join(', ') || 'none'}`;
+    toast(`I2C: ${obj.i2c_scan.count} device(s)`);
+    return;
+  }
+  if (obj.gpio_read || obj.gpio_monitor || obj.dht || obj.gps) {
+    const el = document.getElementById('gpioLog');
+    if (el) el.textContent = JSON.stringify(obj.gpio_read || obj.gpio_monitor || obj.dht || obj.gps, null, 2);
+    toast('GPIO / Sensor updated');
+    return;
+  }
+  if (obj.gatt_explore || obj.hid_script) {
+    const el = document.getElementById('bleGattLog');
+    if (el) el.textContent = JSON.stringify(obj.gatt_explore || obj.hid_script, null, 2);
+    toast(obj.gatt_explore ? 'GATT Explore complete' : 'HID Macro executed');
+    return;
+  }
+  if (obj.autolock) {
+    const al = obj.autolock;
+    const ab = document.getElementById('autolockBadge');
+    if (ab) {
+      if (al.active === false) { ab.className = 'badge nc'; ab.textContent = 'IDLE'; }
+      else if (al.locked) { ab.className = 'badge pass'; ab.textContent = `LOCK ${Number(al.freq).toFixed(2)}MHz`; }
+      else { ab.className = 'badge warn'; ab.textContent = `${Number(al.freq || 0).toFixed(1)} ${al.rssi}dBm`; }
+    }
+    if (al.locked) {
+      snifferPackets.push({
+        ts: al.ts || Date.now(),
+        freq: Number(al.freq) || 433.92,
+        mod: al.mod || 'OOK',
+        rssi: Number(al.rssi) || -60,
+        len: Number(al.len) || 0,
+        data: al.data || '',
+        module: 1,
+        timings: Array.isArray(al.timings) ? al.timings : undefined,
+      });
+      renderSnifferList();
+      toast(`Auto-Lock: ${Number(al.freq).toFixed(2)} MHz (${al.rssi} dBm)`);
+    }
+    return;
+  }
+  if (obj.ble_track) {
+    const bt = obj.ble_track;
+    const rb = document.getElementById('bleRadarBadge');
+    const log = document.getElementById('bleGattLog');
+    if (rb) {
+      if (bt.active === false) { rb.className = 'badge nc'; rb.textContent = 'IDLE'; }
+      else if (bt.seen) {
+        const prox = bt.rssi >= -55 ? 'CLOSE!' : (bt.rssi >= -72 ? 'NEAR' : 'FAR');
+        rb.className = bt.rssi >= -55 ? 'badge pass' : 'badge warn';
+        rb.textContent = `${prox} ${bt.rssi}dBm`;
+      } else {
+        rb.className = 'badge nc'; rb.textContent = 'SEARCH';
+      }
+    }
+    if (log && bt.active !== false) {
+      log.textContent = `[Geiger Radar] ${bt.mac || 'any'} ${bt.name ? `(${bt.name})` : ''}\nSeen: ${bt.seen ? 'YES' : 'NO'} | RSSI: ${bt.rssi} dBm`;
+    }
+    return;
+  }
+  if (obj.flipper) {
+    const fb = document.getElementById('flipperBridgeBadge');
+    if (fb) {
+      fb.className = obj.flipper.connected ? 'badge pass' : 'badge nc';
+      fb.textContent = obj.flipper.connected ? `CONNECTED (${obj.flipper.mac || 'SharkFAP'})` : 'IDLE';
+    }
+    toast(obj.flipper.connected ? 'Flipper Zero SharkFAP Connected!' : 'Flipper Zero disconnected');
+    return;
+  }
+  if (obj.nfc_dump || obj.nfc_reader_detect || obj.nfc_ndef_write) {
+    if (obj.nfc_dump) lastNfcDump = obj.nfc_dump;
+    const el = document.getElementById('nfcLog');
+    if (el) el.textContent = JSON.stringify(obj.nfc_dump || obj.nfc_reader_detect || obj.nfc_ndef_write, null, 2);
+    toast(obj.nfc_dump ? 'NFC Dump / EMV complete' : (obj.nfc_reader_detect ? 'NFC Detective probe done' : 'NDEF Write complete'));
+    return;
+  }
+  if (obj.nfc_write || obj.nfc_emulate || obj.nfc_p2p) {
+    const el = document.getElementById('nfcLog');
+    if (el) el.textContent = JSON.stringify(obj.nfc_write || obj.nfc_emulate || obj.nfc_p2p, null, 2);
+    toast('NFC operation complete');
+    return;
+  }
+  if (obj.wifi_beacon || obj.wifi_spoofer) {
+    const el = document.getElementById('wcapLog');
+    if (el) el.textContent = JSON.stringify(obj.wifi_beacon || obj.wifi_spoofer, null, 2);
+    toast('Wi-Fi Beacon updated');
+    return;
+  }
+  if (obj.files_read?.path === '/profiles.json' && obj.files_read?.ok && obj.files_read?.content) {
+    try {
+      const parsed = JSON.parse(obj.files_read.content);
+      if (Array.isArray(parsed.ble)) saveBleProfiles(parsed.ble);
+      if (Array.isArray(parsed.quick)) saveQuickProfiles(parsed.quick);
+      renderBleProfilesUI();
+      renderHomeProfiles();
+      toast('Loaded profiles from ESP32!');
+      return;
+    } catch {
+      toast('ESP32 profiles parse error');
+    }
+  }
+  if (obj.sd_info || obj.files_list || obj.files_write || obj.files_read || obj.files_rename || obj.files_delete || obj.sd_format || obj.sd_flash) {
+    const el = document.getElementById('sdLog');
+    if (el) el.textContent = JSON.stringify(obj, null, 2);
+    if (obj.files_write?.path === '/profiles.json' && obj.files_write?.ok) {
+      toast(`Synced profiles to ESP32 (${obj.files_write.bytes}B)`);
+    } else {
+      toast('Storage command complete');
+    }
+  }
+}
+
+// ── BLE Modal & Auto-Connect ────────────────────────────────────────────────
+function openBleModal() {
+  document.getElementById('bleModal')?.classList.add('open');
+  refreshBleDevices();
+}
+
+function closeBleModal() {
+  document.getElementById('bleModal')?.classList.remove('open');
+}
+
+async function refreshBleDevices() {
+  const sel = document.getElementById('deviceSelect') as HTMLSelectElement | null;
+  const msg = document.getElementById('devicePickerMsg');
+  if (!sel) return;
+  if (msg) msg.textContent = 'Scanning bonded Bluetooth devices...';
+  try {
+    const devices = await invoke<string[][]>('trigger_bluetooth_connection_screen', { macaddy: selectedMac });
+    sel.innerHTML = '';
+    if (!devices || devices.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No bonded BLE devices found';
+      sel.appendChild(opt);
+      if (msg) msg.textContent = 'Pair SharkOS in Android Bluetooth settings or grant permissions first.';
+      return;
+    }
+    devices.forEach((d) => {
+      const [name, mac] = d;
+      const opt = document.createElement('option');
+      opt.value = mac;
+      opt.dataset.name = name || 'SharkOS';
+      opt.textContent = `${name || 'Unknown'} (${mac})`;
+      if (mac === selectedMac || (name && name.toLowerCase().includes('shark'))) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    if (msg) msg.textContent = `Found ${devices.length} bonded device(s).`;
+  } catch (e) {
+    if (msg) msg.textContent = `BT query: ${String(e)}`;
+  }
+}
+
+async function autoConnectBondedShark() {
+  try {
+    // Always re-resolve SharkOS by name — the ESP32's BLE MAC can change across firmware
+    // (Bluedroid uses base+1, NimBLE uses base+2), so a stale saved MAC silently breaks connect.
+    // Matching by name self-heals the saved MAC whenever the device's address shifts.
+    const devices = await invoke<string[][]>('trigger_bluetooth_connection_screen', { macaddy: '', quiet: true });
+    const shark = (devices || []).find(([name]) => (name || '').toLowerCase().includes('shark'));
+    if (shark && shark[1] && shark[1] !== selectedMac) {
+      selectedMac = shark[1];
+      selectedName = shark[0] || 'SharkOS';
+      localStorage.setItem(SAVED_MAC_KEY, selectedMac);
+      localStorage.setItem(SAVED_NAME_KEY, selectedName);
+      updateBlePill();
+    }
+    if (selectedMac) {
+      // Authenticate PIN 6942 (clears boot blink -> steady green LED & pushes boot_diag)
+      await sendCmd('pair.set', { pin: '6942' }, true);
+    }
+  } catch {
+    // User can manually pick via Connect BLE pill
+  }
+}
+
+// ── Init Wiring ─────────────────────────────────────────────────────────────
+window.addEventListener('DOMContentLoaded', async () => {
+  updateBlePill();
+  renderSavedNfc();
+  renderSavedIr();
+  renderBleProfilesUI();
+  renderHomeProfiles();
+
+  subghzChart = makeDualSubghzChart('subghzChart');
+  jammerChart = makeBarChart('jammerChart', 'rgba(0, 255, 102, 0.78)', -115, -15, 'Freq (MHz)', 'dBm');
+  wifiChart = makeBarChart('wifiChart', 'rgba(251, 113, 133, 0.85)', -100, -20, 'Channel / SSID', 'dBm');
+  nrfChart = makeBarChart('nrfChart', 'rgba(0, 255, 102, 0.8)', 0, 100, 'Frequency (MHz)', 'Activity (%)');
+  scopeChart = makeLineChart('scopeChart', '#3dff8f', 0, 4096);
+  sensorChart = makeLineChart('sensorChart', '#38bdf8', 0, 20);
+
+  // Local Android accelerometer updates (from MainActivity.kt SensorManager)
+  const handleSensorUpdate = (d: any) => {
+    if (!d || typeof d.x !== 'number') return;
+    const x = Number(d.x), y = Number(d.y), z = Number(d.z);
+    const mag = Math.sqrt(x * x + y * y + z * z);
+    const ro = document.getElementById('sensorReadout');
+    if (ro) {
+      ro.textContent = `X:${x.toFixed(1)} Y:${y.toFixed(1)} Z:${z.toFixed(1)}`;
+      ro.classList.add('ok');
+    }
+    if (sensorChart) {
+      const ds = sensorChart.data.datasets[0].data as number[];
+      const labels = sensorChart.data.labels as string[];
+      if (labels.length === 0) {
+        for (let i = 0; i < 40; i++) { labels.push(''); ds.push(0); }
+      }
+      ds.push(Number(mag.toFixed(2)));
+      if (ds.length > 40) ds.shift();
+      sensorChart.update('none');
+    }
+  };
+  listen<any>('sensor-update', (ev) => handleSensorUpdate(ev.payload)).catch(() => {});
+  window.addEventListener('sensor-update', (ev: Event) => handleSensorUpdate((ev as CustomEvent).detail));
+
+  // Listen for BLE notifications (both Tauri event & MainActivity.kt window event)
+  listen<any>('radio-signal', (ev) => handleIncomingPayload(ev.payload)).catch(() => {});
+  window.addEventListener('radio-signal', (ev: Event) => handleIncomingPayload((ev as CustomEvent).detail));
+  listen<any>('cell-scan-result', (ev) => {
+    const el = document.getElementById('gpioLog');
+    if (el) el.textContent = `Cell Scan: ${JSON.stringify(ev.payload)}`;
+  }).catch(() => {});
+
+  // Tabs & Sub-pills
+  document.querySelectorAll<HTMLElement>('.nav-btn').forEach((b) => {
+    b.onclick = () => openTab(b.dataset.tab || 'home');
+  });
+  document.querySelectorAll<HTMLElement>('.hub-card[data-jump-tab]').forEach((c) => {
+    c.onclick = () => openTab(c.dataset.jumpTab || 'home', c.dataset.jumpSub || undefined);
+  });
+  document.querySelectorAll<HTMLElement>('.pill-strip').forEach((strip) => {
+    const group = strip.dataset.pillGroup || '';
+    strip.querySelectorAll<HTMLElement>('.seg-pill').forEach((p) => {
+      p.onclick = () => openSub(group, p.dataset.sub || '');
+    });
+  });
+
+  // Mascot tap reaction
+  document.getElementById('mascotCard')!.onclick = () => {
+    quipIdx = (quipIdx + 1) % chompyQuips.length;
+    setMascot(isConnected ? 'ONLINE' : 'READY', chompyQuips[quipIdx], isConnected);
+  };
+
+  // Home & BLE ESP32 profile sync buttons
+  document.getElementById('homeSyncEspBtn')!.onclick = syncProfilesToEsp;
+  document.getElementById('homeLoadEspBtn')!.onclick = loadProfilesFromEsp;
+  document.getElementById('bleSyncEspBtn')!.onclick = syncProfilesToEsp;
+  document.getElementById('bleLoadEspBtn')!.onclick = loadProfilesFromEsp;
+
+  // BLE Modal
+  document.getElementById('blePillBtn')!.onclick = openBleModal;
+  document.getElementById('cfgPickDeviceBtn')!.onclick = openBleModal;
+  document.getElementById('bleModalClose')!.onclick = closeBleModal;
+  document.getElementById('refreshDeviceBtn')!.onclick = refreshBleDevices;
+  document.getElementById('saveDeviceBtn')!.onclick = async () => {
+    const sel = document.getElementById('deviceSelect') as HTMLSelectElement;
+    if (!sel.value) { toast('Pick a device first'); return; }
+    selectedMac = sel.value;
+    selectedName = sel.selectedOptions[0]?.dataset.name || 'SharkOS';
+    localStorage.setItem(SAVED_MAC_KEY, selectedMac);
+    localStorage.setItem(SAVED_NAME_KEY, selectedName);
+    updateBlePill();
+    closeBleModal();
+    toast(`Connecting & pairing ${selectedName}...`);
+    await sendCmd('pair.set', { pin: '6942' });
+    await sendCmd('diag.get');
+  };
+  document.getElementById('cfgPermsBtn')!.onclick = async () => {
+    try { await invoke('request_permissions'); toast('Bluetooth permissions requested'); }
+    catch (e) { toast(String(e)); }
+  };
+  document.getElementById('cfgPairPinBtn')!.onclick = async () => {
+    toast('Sending PIN 6942...');
+    await sendCmd('pair.set', { pin: '6942' });
+  };
+  document.getElementById('cfgFlipperConnBtn')!.onclick = () => {
+    toast('Scanning & connecting Flipper (SharkFAP)...');
+    sendCmd('flipper.connect', { scan_sec: 2 });
+  };
+  document.getElementById('cfgFlipperDiscBtn')!.onclick = () => sendCmd('flipper.disconnect');
+
+  // Sub-GHz presets & controls
+  document.querySelectorAll<HTMLElement>('[data-freq-preset]').forEach((btn) => {
+    btn.onclick = () => {
+      const [lo, hi] = (btn.dataset.freqPreset || '420,445').split(',');
+      (document.getElementById('subghzBotFreq') as HTMLInputElement).value = lo;
+      (document.getElementById('subghzTopFreq') as HTMLInputElement).value = hi;
+      if (Number(lo) > 850) (document.getElementById('subghzMod1') as HTMLSelectElement).value = 'LoRa';
+      document.querySelectorAll('[data-freq-preset]').forEach((b) => b.classList.toggle('active', b === btn));
+      toast(`Range set ${lo}–${hi} MHz`);
+    };
+  });
+  document.getElementById('subghzStartBtn')!.onclick = async () => {
+    subghzPointsR1.clear();
+    subghzPointsR2.clear();
+    const bot = parseFloat((document.getElementById('subghzBotFreq') as HTMLInputElement).value) || 420;
+    const top = parseFloat((document.getElementById('subghzTopFreq') as HTMLInputElement).value) || 445;
+    const m1 = (document.getElementById('subghzMod1') as HTMLSelectElement).value;
+    const m2 = (document.getElementById('subghzMod2') as HTMLSelectElement).value;
+    toast(`Scanning ${bot}–${top} MHz...`);
+    setMascot('SCANNING', `( ◉‿◉ )⚡ scanning ${bot}–${top} MHz (${m1}/${m2})`, true);
+    await sendCmd('subghz.read.start', { bottom_frequency_mhz: bot, top_frequency_mhz: top, modulation_one: m1, modulation_two: m2 });
+  };
+  document.getElementById('subghzStopBtn')!.onclick = async () => {
+    await sendCmd('subghz.read.stop');
+    setMascot('READY', '( ^‿^ ) Sub-GHz scan stopped', isConnected);
+  };
+  document.getElementById('subghzClearBtn')!.onclick = () => {
+    subghzPointsR1.clear();
+    subghzPointsR2.clear();
+    waterfallRows.length = 0;
+    if (subghzChart) {
+      subghzChart.data.labels = [];
+      subghzChart.data.datasets[0].data = [];
+      subghzChart.data.datasets[1].data = [];
+      subghzChart.update('none');
+    }
+    const cv = document.getElementById('subghzWaterfallCanvas') as HTMLCanvasElement | null;
+    const ctx = cv?.getContext('2d');
+    if (cv && ctx) ctx.clearRect(0, 0, cv.width, cv.height);
+    const pb = document.getElementById('subghzPeakBadge');
+    if (pb) { pb.className = 'badge nc'; pb.textContent = 'IDLE'; }
+    document.getElementById('subghzPeakFreq')!.textContent = '---.---';
+    document.getElementById('subghzPeakRssi')!.textContent = '--';
+  };
+  document.getElementById('autolockStartBtn')!.onclick = () => {
+    const ab = document.getElementById('autolockBadge');
+    if (ab) { ab.className = 'badge warn'; ab.textContent = 'LOCKING'; }
+    toast('Starting ISM Auto-Lock Analyzer...');
+    sendCmd('subghz.autolock.start', { thresh_dbm: -75 });
+  };
+  document.getElementById('autolockStopBtn')!.onclick = () => {
+    sendCmd('subghz.autolock.stop');
+    const ab = document.getElementById('autolockBadge');
+    if (ab) { ab.className = 'badge nc'; ab.textContent = 'IDLE'; }
+  };
+  document.getElementById('subghzLoopbackBtn')!.onclick = async () => {
+    toast('Running CC1101 loopback...');
+    await sendCmd('subghz.test');
+  };
+  document.getElementById('txSendBtn')!.onclick = async () => {
+    const freq = parseFloat((document.getElementById('txFreqInput') as HTMLInputElement).value) || 433.92;
+    const mod = (document.getElementById('txModSelect') as HTMLSelectElement).value;
+    const hex = (document.getElementById('txHexInput') as HTMLInputElement).value.replace(/\s+/g, '');
+    toast(`TX ${hex.length / 2}B @ ${freq} MHz`);
+    await sendCmd('subghz.packet.send', { frequency_mhz: freq, modulation: mod, data: hex });
+  };
+  document.getElementById('txSaveProfBtn')!.onclick = () => {
+    const freq = parseFloat((document.getElementById('txFreqInput') as HTMLInputElement).value) || 433.92;
+    const mod = (document.getElementById('txModSelect') as HTMLSelectElement).value;
+    const hex = (document.getElementById('txHexInput') as HTMLInputElement).value.replace(/\s+/g, '');
+    const lbl = ((document.getElementById('txProfLabel') as HTMLInputElement).value || '').trim() || `SubGHz ${freq}MHz`;
+    addQuickProfile({
+      kind: 'subghz',
+      title: lbl,
+      subtitle: `${freq} MHz · ${mod} · ${hex.slice(0, 18)}`,
+      action: 'subghz.packet.send',
+      params: { frequency_mhz: freq, modulation: mod, data: hex },
+    });
+    toast(`Saved profile "${lbl}"`);
+  };
+
+  // All-Band Jammer & Sweep Detector
+  const getJamThresh = () => parseInt((document.getElementById('jammerThreshInput') as HTMLInputElement).value, 10) || -62;
+  document.getElementById('jammerStartBtn')!.onclick = async () => {
+    const mb = document.getElementById('jammerModeBadge');
+    if (mb) { mb.className = 'badge warn'; mb.textContent = 'SCAN'; }
+    toast('Armed All-Band Jammer & Sweep Guard');
+    setMascot('GUARD ON', '( ⌐■_■ )🛡 watching all RF & optical bands...', true);
+    await sendCmd('jammer.detect.start', { thresh_dbm: getJamThresh(), recalibrate: false });
+  };
+  document.getElementById('jammerOnceBtn')!.onclick = async () => {
+    const mb = document.getElementById('jammerModeBadge');
+    if (mb) { mb.className = 'badge warn'; mb.textContent = 'CHECK'; }
+    toast('Checking all bands for jammers...');
+    await sendCmd('jammer.detect.once', { thresh_dbm: getJamThresh(), recalibrate: false });
+  };
+  document.getElementById('jammerCalBtn')!.onclick = async () => {
+    toast('Calibrating ambient RF noise floor...');
+    await sendCmd('jammer.detect.once', { thresh_dbm: getJamThresh(), recalibrate: true });
+  };
+  document.getElementById('jammerStopBtn')!.onclick = async () => {
+    await sendCmd('jammer.detect.stop');
+    const mb = document.getElementById('jammerModeBadge');
+    if (mb) { mb.className = 'badge nc'; mb.textContent = 'IDLE'; }
+    setMascot('READY', '( ^‿^ ) jammer guard paused', isConnected);
+  };
+  document.getElementById('jammerClearLogBtn')!.onclick = () => {
+    jammerAlerts.length = 0;
+    document.getElementById('jammerLog')!.textContent = 'Alert log cleared.';
+  };
+
+  // Sniffer
+  document.getElementById('sniffStartBtn')!.onclick = async () => {
+    toast('Starting Sub-GHz Sniffer...');
+    await sendCmd('subghz.record.start', {
+      bottom_frequency_mhz: parseFloat((document.getElementById('sniffLow') as HTMLInputElement).value) || 430,
+      top_frequency_mhz: parseFloat((document.getElementById('sniffHigh') as HTMLInputElement).value) || 436,
+      rssi_threshold: parseInt((document.getElementById('sniffRssi') as HTMLInputElement).value, 10) || -80,
+      modulation: (document.getElementById('sniffMod') as HTMLSelectElement).value,
+    });
+    setMascot('SNIFFING', '( ◉‿◉ ) chomping Sub-GHz packets!', true);
+  };
+  document.getElementById('sniffStopBtn')!.onclick = () => sendCmd('subghz.record.stop');
+  // One segmented control per tool: shows only the cards tagged with the chosen data-seg.
+  document.querySelectorAll<HTMLElement>('.tool-seg').forEach((strip) => {
+    const pane = strip.closest('.sub-pane');
+    const show = (key: string) => {
+      strip.querySelectorAll<HTMLElement>('[data-seg-btn]').forEach((b) => b.classList.toggle('active', b.dataset.segBtn === key));
+      pane?.querySelectorAll<HTMLElement>('[data-seg]').forEach((c) => c.classList.toggle('seg-hidden', c.dataset.seg !== key));
+    };
+    strip.querySelectorAll<HTMLElement>('[data-seg-btn]').forEach((b) => { b.onclick = () => show(b.dataset.segBtn || ''); });
+    show(strip.querySelector<HTMLElement>('[data-seg-btn].active')?.dataset.segBtn || '');
+  });
+  document.getElementById('txConfirmCancel')!.onclick = closeTxConfirm;
+  document.getElementById('txConfirmSend')!.onclick = () => { const go = txConfirmSend; closeTxConfirm(); go?.(); };
+  document.getElementById('failRetry')!.onclick = () => { const r = failRetry; hideFailReceipt(); r?.(); };
+  document.getElementById('failPick')!.onclick = () => { hideFailReceipt(); openBleModal(); };
+  document.getElementById('failDismiss')!.onclick = hideFailReceipt;
+  document.getElementById('actStop')!.onclick = () => {
+    stopWifiScanTimer();
+    setActivity('sending', 'sys.stop');
+    sendCmd('sys.stop');
+  };
+  document.getElementById('sniffClearBtn')!.onclick = () => { snifferPackets.length = 0; selectedPktIdx = -1; renderSnifferList(); renderInspector(); };
+  document.getElementById('sniffImportSubBtn')!.onclick = async () => {
+    try {
+      const picked = await open({ multiple: false, filters: [{ name: 'Flipper SubGHz', extensions: ['sub', 'txt'] }] }).catch(() => null);
+      if (typeof picked !== 'string' || !picked) return;
+      const txt = await readTextFile(picked);
+      let freqHz = 433920000;
+      let mod = 'OOK';
+      const timings: number[] = [];
+      let hexData = '';
+      for (const line of txt.split(/\r?\n/)) {
+        const ln = line.trim();
+        if (ln.startsWith('Frequency:')) freqHz = parseInt(ln.slice(10).trim(), 10) || 433920000;
+        else if (ln.startsWith('Preset:')) { if (ln.includes('2FSK') || ln.includes('FSK')) mod = '2-FSK'; }
+        else if (ln.startsWith('RAW_Data:')) {
+          ln.slice(9).trim().split(/\s+/).forEach((v) => { const n = parseInt(v, 10); if (!Number.isNaN(n)) timings.push(n); });
+        } else if (ln.startsWith('Key:')) {
+          hexData = ln.slice(4).replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+        }
+      }
+      if (!hexData && timings.length > 0) {
+        hexData = timings.slice(0, 16).map((v) => (v > 0 ? 'F' : '0')).join('').slice(0, 16);
+      }
+      snifferPackets.push({
+        ts: Date.now(),
+        freq: freqHz / 1e6,
+        mod,
+        rssi: -50,
+        len: Math.floor(hexData.length / 2),
+        data: hexData,
+        module: 0,
+        timings: timings.slice(0, 64),
+      });
+      selectedPktIdx = snifferPackets.length - 1;
+      renderSnifferList();
+      renderInspector();
+      toast(`Imported .sub (${(freqHz / 1e6).toFixed(2)} MHz)`);
+    } catch (e) { toast(`Import .sub error: ${String(e)}`); }
+  };
+  document.getElementById('sniffExportSubBtn')!.onclick = async () => {
+    const p = snifferPackets[selectedPktIdx];
+    if (!p) { toast('Select a packet to export as .sub first'); return; }
+    try {
+      const chosen = await save({ defaultPath: `sharkos_${p.freq.toFixed(2)}.sub`, filters: [{ name: 'Flipper SubGHz', extensions: ['sub'] }] });
+      if (!chosen) return;
+      const lines = [
+        'Filetype: Flipper SubGhz Key File',
+        'Version: 1',
+        `Frequency: ${Math.round(p.freq * 1e6)}`,
+        `Preset: ${p.mod === '2-FSK' ? 'FuriHalSubGhzPreset2FSKDev238Async' : 'FuriHalSubGhzPresetOok650Async'}`,
+        p.timings?.length ? 'Protocol: RAW' : 'Protocol: Princeton',
+      ];
+      if (p.timings?.length) lines.push(`RAW_Data: ${p.timings.join(' ')}`);
+      else lines.push(`Key: ${(p.data || '534841524B').padEnd(16, '0').match(/.{1,2}/g)?.join(' ') || '00'}`);
+      await writeFile(chosen, new TextEncoder().encode(lines.join('\n') + '\n'));
+      toast('Saved Flipper .sub file!');
+    } catch (e) { toast(`Export .sub error: ${String(e)}`); }
+  };
+  document.getElementById('sniffSaveDbBtn')!.onclick = async () => {
+    try {
+      const stats = await invoke<{ total_count: number }>('sniffer_session_append', {
+        entries: snifferPackets.map((p) => ({
+          timestamp_ms: Math.round(p.ts),
+          freq: p.freq,
+          mod_name: p.mod || 'ASK',
+          rssi: Math.round(p.rssi),
+          len: Math.round(p.len),
+          data: p.data || '',
+          module: Math.round(p.module ?? 1),
+        })),
+      });
+      toast(`Saved ${snifferPackets.length} pkts (DB total: ${stats.total_count})`);
+    } catch (e) { toast(`DB save err: ${String(e)}`); }
+  };
+  document.getElementById('sniffLoadDbBtn')?.addEventListener('click', async () => {
+    try {
+      const page = await invoke<{ rows: Array<{ timestamp_ms: number; freq: number; mod_name: string; rssi: number; len: number; data: string; module: number }>; total_count: number }>('sniffer_session_page', {
+        offset: 0, limit: 200, minRssi: -130, minLen: 0,
+      });
+      snifferPackets.length = 0;
+      for (const r of page.rows) {
+        snifferPackets.push({ ts: r.timestamp_ms, freq: r.freq, mod: r.mod_name, rssi: r.rssi, len: r.len, data: r.data, module: r.module });
+      }
+      selectedPktIdx = snifferPackets.length > 0 ? 0 : -1;
+      renderSnifferList();
+      renderInspector();
+      toast(`Loaded ${page.rows.length}/${page.total_count} pkts from SQLite`);
+    } catch (e) { toast(`DB load err: ${String(e)}`); }
+  });
+  document.querySelectorAll<HTMLElement>('[data-insp-mode]').forEach((b) => {
+    b.onclick = () => { inspectorMode = (b.dataset.inspMode as any) || 'hex'; renderInspector(); };
+  });
+  document.getElementById('sniffReplayBtn')!.onclick = async () => {
+    const p = snifferPackets[selectedPktIdx];
+    if (!p || !p.data) { toast('Select a packet with payload first'); return; }
+    const count = parseInt((document.getElementById('sniffRepeatCnt') as HTMLSelectElement)?.value || '1', 10) || 1;
+    for (let i = 0; i < count; i++) {
+      await sendCmd('subghz.packet.send', { frequency_mhz: p.freq, modulation: p.mod, data: p.data });
+      if (i + 1 < count) await new Promise((r) => setTimeout(r, 150));
+    }
+    toast(`Repeated ${count}× @ ${p.freq.toFixed(2)} MHz`);
+  };
+
+  // Wi-Fi + PCAP + REST + WPA/TLS
+  document.getElementById('wifiScanBtn')!.onclick = () => {
+    stopWifiScanTimer();
+    wifiScanStartMs = Date.now();
+    const tBadge = document.getElementById('wifiScanTimeBadge');
+    if (tBadge) { tBadge.className = 'badge warn'; tBadge.textContent = '0.0s'; }
+    wifiScanTimer = window.setInterval(() => {
+      if (tBadge) tBadge.textContent = `${((Date.now() - wifiScanStartMs) / 1000).toFixed(1)}s`;
+    }, 100);
+    toast('Scanning Wi-Fi APs...');
+    sendCmd('wifi.sniffer.start');
+  };
+  document.getElementById('wifiStopBtn')!.onclick = () => {
+    stopWifiScanTimer();
+    sendCmd('wifi.sniffer.stop');
+  };
+  document.getElementById('wifiClearBtn')!.onclick = () => {
+    stopWifiScanTimer();
+    const list = document.getElementById('wifiList');
+    const badge = document.getElementById('wifiCountBadge');
+    const tBadge = document.getElementById('wifiScanTimeBadge');
+    if (list) list.innerHTML = '';
+    if (badge) badge.textContent = '0 APs';
+    if (tBadge) { tBadge.className = 'badge nc'; tBadge.textContent = '0.0s'; }
+    if (wifiChart) {
+      wifiChart.data.labels = [];
+      wifiChart.data.datasets[0].data = [];
+      wifiChart.update('none');
+    }
+  };
+  document.getElementById('wcapStartBtn')!.onclick = () => { toast('Starting 802.11 capture...'); sendCmd('wifi.capture.start'); };
+  document.getElementById('wcapStopBtn')!.onclick = () => sendCmd('wifi.capture.stop');
+  document.getElementById('wcapClearBtn')!.onclick = () => {
+    wifiCapFrames.length = 0;
+    selectedWcapIdx = -1;
+    renderWifiCaptureLog();
+  };
+  document.getElementById('wcapInspectCheckBtn')!.onclick = async () => {
+    const f = wifiCapFrames[selectedWcapIdx];
+    if (!f || !f.hex) {
+      toast('Select a captured frame with hex payload first');
+      return;
+    }
+    const log = document.getElementById('wcapLog')!;
+    try {
+      const wpa = await invoke<string>('analyze_wifi_frames', { mode: 'wpa', hexFrames: [f.hex] });
+      const tls = await invoke<string>('analyze_wifi_frames', { mode: 'tls', hexFrames: [f.hex] });
+      renderWcapInspector();
+      log.textContent += `\n\n[Packet Check]\nWPA: ${wpa}\nTLS: ${tls}`;
+    } catch (e) {
+      toast(String(e));
+    }
+  };
+  document.getElementById('wcapFilter')!.oninput = renderWifiCaptureLog;
+  document.getElementById('wcapExportBtn')!.onclick = async () => {
+    if (wifiCapFrames.length === 0) {
+      toast('No captured frames to save yet');
+      return;
+    }
+    try {
+      const chosen = await save({
+        defaultPath: `sharkos_wifi_${Date.now()}.pcap`,
+        filters: [{ name: 'PCAP Capture', extensions: ['pcap'] }],
+      });
+      if (!chosen) {
+        toast('Save cancelled');
+        return;
+      }
+      if (chosen.startsWith('content://')) {
+        const bytes = await invoke<number[]>('export_wifi_pcap_bytes', { frames: wifiCapFrames });
+        await writeFile(chosen, new Uint8Array(bytes));
+        const msg = `Saved ${wifiCapFrames.length} frames (${bytes.length} bytes) -> ${chosen}`;
+        toast(msg);
+        document.getElementById('wcapLog')!.textContent = msg;
+      } else {
+        const msg = await invoke<string>('export_wifi_pcap', { frames: wifiCapFrames, customPath: chosen });
+        toast(msg);
+        document.getElementById('wcapLog')!.textContent = msg;
+      }
+    } catch (e) {
+      toast(`PCAP save error: ${String(e)}`);
+    }
+  };
+  document.getElementById('restSendBtn')!.onclick = async () => {
+    const method = (document.getElementById('restMethod') as HTMLSelectElement).value;
+    const url = (document.getElementById('restUrl') as HTMLInputElement).value;
+    const out = document.getElementById('restOutput')!;
+    out.textContent = `Sending ${method} ${url}...`;
+    try {
+      out.textContent = await invoke<string>('send_http_request', { method, url, body: '' });
+    } catch (e) { out.textContent = `Error: ${String(e)}`; }
+  };
+  document.getElementById('wpaCheckBtn')!.onclick = async () => {
+    const hex = (document.getElementById('wpaHexInput') as HTMLInputElement).value;
+    const out = document.getElementById('restOutput')!;
+    try { out.textContent = await invoke<string>('analyze_wifi_frames', { mode: 'wpa', hexFrames: [hex] }); }
+    catch (e) { out.textContent = String(e); }
+  };
+  document.getElementById('tlsCheckBtn')!.onclick = async () => {
+    const hex = (document.getElementById('wpaHexInput') as HTMLInputElement).value;
+    const out = document.getElementById('restOutput')!;
+    try { out.textContent = await invoke<string>('analyze_wifi_frames', { mode: 'tls', hexFrames: [hex] }); }
+    catch (e) { out.textContent = String(e); }
+  };
+  document.getElementById('apCapturePickBtn')!.onclick = async () => {
+    try {
+      const def = await invoke<string>('default_capture_path').catch(() => 'sharkos_ap_capture.ndjson');
+      const pathIn = document.getElementById('apCapturePath') as HTMLInputElement;
+      const inspIn = document.getElementById('inspFilePath') as HTMLInputElement | null;
+      const chosen = await save({
+        defaultPath: pathIn.value.trim() || def,
+        filters: [{ name: 'Capture Log', extensions: ['ndjson', 'jsonl', 'log'] }],
+      }).catch(() => null);
+      const finalPath = (chosen && !chosen.startsWith('content://')) ? chosen : (pathIn.value.trim() || def);
+      pathIn.value = finalPath;
+      if (inspIn && !inspIn.value.trim()) inspIn.value = finalPath;
+      toast(`Capture path set: ${finalPath}`);
+    } catch (e) {
+      toast(String(e));
+    }
+  };
+  document.getElementById('wifiBeaconSendBtn')!.onclick = () => sendCmd('wifi.beacon.send', {
+    ssid: (document.getElementById('wifiBeaconSsid') as HTMLInputElement).value,
+    channel: parseInt((document.getElementById('wifiBeaconCh') as HTMLInputElement).value, 10) || 6,
+  });
+  document.getElementById('wifiSpoofStartBtn')!.onclick = async () => {
+    const ssid = (document.getElementById('wifiBeaconSsid') as HTMLInputElement).value.trim() || 'SharkOS-AP';
+    const ch = parseInt((document.getElementById('wifiBeaconCh') as HTMLInputElement).value, 10) || 6;
+    const sec = (document.getElementById('wifiApSec') as HTMLSelectElement).value;
+    const tech = (document.getElementById('wifiApTech') as HTMLSelectElement).value;
+    const password = (document.getElementById('wifiApPass') as HTMLInputElement).value;
+    const recToggle = (document.getElementById('apCaptureToggle') as HTMLInputElement).checked;
+    const captiveToggle = (document.getElementById('apCaptiveToggle') as HTMLInputElement).checked;
+    const capPath = (document.getElementById('apCapturePath') as HTMLInputElement).value.trim();
+    if (recToggle && !capPath) {
+      toast('Set capture file path before recording!');
+      return;
+    }
+    apPreviewItems.length = 0;
+    renderApPreview();
+    toast(`Starting AP "${ssid}" (${sec}, ${tech})...`);
+    await sendCmd('wifi.spoofer.start', {
+      ssid,
+      password,
+      security: sec,
+      tech,
+      channel: ch,
+      joinable: !ssid.includes(','),
+      record: recToggle,
+      captive: captiveToggle,
+    });
+  };
+  document.getElementById('wifiSpoofStopBtn')!.onclick = () => sendCmd('wifi.spoofer.stop');
+
+  // Tools / Capture File Inspector
+  const loadInspectorFile = async () => {
+    const p = ((document.getElementById('inspFilePath') as HTMLInputElement).value || '').trim();
+    const filter = ((document.getElementById('inspFilterInput') as HTMLInputElement).value || '').trim();
+    if (!p) { toast('Enter or browse a capture file path first'); return; }
+    try {
+      if (p.startsWith('content://')) {
+        const txt = await readTextFile(p);
+        const needle = filter.toUpperCase();
+        const lines = txt.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        inspectorRecords = lines
+          .filter((l) => !needle || l.toUpperCase().includes(needle))
+          .slice(-200)
+          .map((l) => { try { return JSON.parse(l); } catch { return { raw: l }; } });
+        selectedInspIdx = -1;
+        renderInspectorRecords();
+        toast(`Loaded ${inspectorRecords.length} record(s)`);
+      } else {
+        const raw = await invoke<string>('read_capture_log', { path: p, filter: filter || null, limit: 250 });
+        const parsed = JSON.parse(raw);
+        inspectorRecords = Array.isArray(parsed.matches) ? parsed.matches : [];
+        selectedInspIdx = -1;
+        renderInspectorRecords();
+        const badge = document.getElementById('inspStatsBadge');
+        if (badge) badge.textContent = `${inspectorRecords.length} / ${parsed.total_lines ?? 0} (${Math.round((parsed.file_size || 0) / 1024)} KB)`;
+        toast(`Loaded ${inspectorRecords.length} record(s)`);
+      }
+    } catch (e) {
+      toast(`Load error: ${String(e)}`);
+    }
+  };
+  document.getElementById('inspBrowseBtn')!.onclick = async () => {
+    try {
+      const def = await invoke<string>('default_capture_path').catch(() => '');
+      const apPath = (document.getElementById('apCapturePath') as HTMLInputElement | null)?.value.trim() || '';
+      const picked = await open({ multiple: false, directory: false }).catch(() => null);
+      const pathEl = document.getElementById('inspFilePath') as HTMLInputElement;
+      if (typeof picked === 'string' && picked) pathEl.value = picked;
+      else if (!pathEl.value.trim()) pathEl.value = apPath || def;
+    } catch (e) { toast(String(e)); }
+  };
+  document.getElementById('inspLoadBtn')!.onclick = loadInspectorFile;
+  document.getElementById('inspFilterInput')!.oninput = loadInspectorFile;
+  document.getElementById('wifiSaveProfBtn')!.onclick = () => {
+    const ssid = (document.getElementById('wifiBeaconSsid') as HTMLInputElement).value || 'SharkOS-Test';
+    const ch = parseInt((document.getElementById('wifiBeaconCh') as HTMLInputElement).value, 10) || 6;
+    addQuickProfile({
+      kind: 'wifi',
+      title: `Beacon: ${ssid}`,
+      subtitle: `Channel ${ch} · 802.11 Beacon`,
+      action: 'wifi.beacon.send',
+      params: { ssid, channel: ch },
+    });
+    toast(`Saved beacon profile "${ssid}"`);
+  };
+
+  // BLE Remote Maker: Record toggle, RSSI threshold slider, Add Button modal, & Export
+  const updateBleRecordBtn = () => {
+    const btn = document.getElementById('bleScanStartBtn') as HTMLButtonElement | null;
+    if (btn) {
+      if (bleRecording) {
+        btn.textContent = '■ Stop Recording';
+        btn.className = 'btn danger grow';
+      } else {
+        btn.textContent = '● Start Recording';
+        btn.className = 'btn primary grow';
+      }
+    }
+    renderBleDeviceList();
+  };
+  document.getElementById('bleFilterInput')!.oninput = renderBleDeviceList;
+  const rssiSlider = document.getElementById('bleRssiSlider') as HTMLInputElement | null;
+  const rssiVal = document.getElementById('bleRssiVal');
+  if (rssiSlider) {
+    bleRssiThreshold = parseInt(rssiSlider.value, 10) || -75;
+    if (rssiVal) rssiVal.textContent = `${bleRssiThreshold} dBm`;
+    rssiSlider.oninput = () => {
+      bleRssiThreshold = parseInt(rssiSlider.value, 10) || -75;
+      if (rssiVal) rssiVal.textContent = `${bleRssiThreshold} dBm`;
+      renderBleDeviceList();
+      if (bleRecording) {
+        if (bleSliderDebounce !== null) window.clearTimeout(bleSliderDebounce);
+        bleSliderDebounce = window.setTimeout(() => {
+          sendCmd('ble.scan.start', { rssi_threshold: bleRssiThreshold }, true);
+        }, 350);
+      }
+    };
+  }
+  document.getElementById('bleScanStartBtn')!.onclick = () => {
+    if (bleRecording) {
+      bleRecording = false;
+      updateBleRecordBtn();
+      sendCmd('ble.scan.stop');
+      toast('Stopped BLE recording');
+      return;
+    }
+    bleRecording = true;
+    updateBleRecordBtn();
+    const list = document.getElementById('bleList');
+    if (list && bleDiscoveredCache.length === 0) {
+      list.innerHTML = `<div class="diag-detail">Recording BLE packets ≥ ${bleRssiThreshold} dBm — press your remote buttons now!</div>`;
+    }
+    toast(`Recording BLE ≥ ${bleRssiThreshold} dBm...`);
+    sendCmd('ble.scan.start', { rssi_threshold: bleRssiThreshold });
+  };
+  document.getElementById('bleScanStopBtn')!.onclick = () => {
+    bleRecording = false;
+    updateBleRecordBtn();
+    sendCmd('ble.scan.stop');
+  };
+  document.getElementById('bleClearBtn')!.onclick = () => {
+    bleDiscoveredCache = [];
+    renderBleDeviceList();
+  };
+
+  // Add Button Modal handlers
+  document.getElementById('bleAddModalClose')!.onclick = closeBleAddModal;
+  document.getElementById('bleAddCancelBtn')!.onclick = closeBleAddModal;
+  document.getElementById('bleAddConfirmBtn')!.onclick = () => {
+    if (!blePendingAddItem) { closeBleAddModal(); return; }
+    const remName = ((document.getElementById('bleAddRemoteName') as HTMLInputElement).value || '').trim() || 'My BLE Remote';
+    const btnLabel = ((document.getElementById('bleAddButtonName') as HTMLInputElement).value || '').trim();
+    if (!btnLabel) {
+      toast('Enter a button name first');
+      return;
+    }
+    const d = blePendingAddItem;
+    const all = loadBleProfiles();
+    let pf = all.find((p) => p.profile.toLowerCase() === remName.toLowerCase());
+    if (!pf) {
+      pf = { profile: remName, buttons: [] };
+      all.push(pf);
+    }
+    const existing = pf.buttons.findIndex((b) => b.label.toLowerCase() === btnLabel.toLowerCase());
+    const entry: BleRemoteButton = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      label: btnLabel,
+      raw_hex: d.raw || '',
+      manufacturer: d.manuf || '',
+      service_uuid: d.svc || '',
+      name: d.name && d.name !== '(no name)' ? d.name : '',
+      mac: d.addr || '',
+      spoof_mac: false,
+      goes: 1,
+    };
+    if (existing >= 0) pf.buttons[existing] = entry;
+    else pf.buttons.push(entry);
+    saveBleProfiles(all);
+    const sel = document.getElementById('bleProfSelect') as HTMLSelectElement | null;
+    if (sel) sel.value = pf.profile;
+    const profNameIn = document.getElementById('bleProfName') as HTMLInputElement | null;
+    if (profNameIn) profNameIn.value = pf.profile;
+    renderBleProfilesUI();
+    renderHomeProfiles();
+    closeBleAddModal();
+    toast(`Added "${btnLabel}" to ${pf.profile}`);
+  };
+
+  // Export Remote (JSON & CSV)
+  const getActiveBleProfile = (): BleRemoteProfile | null => {
+    const all = loadBleProfiles();
+    if (all.length === 0) return null;
+    const selVal = (document.getElementById('bleProfSelect') as HTMLSelectElement | null)?.value || '';
+    return all.find((p) => p.profile === selVal) || all[0];
+  };
+  const safeSlug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'ble_remote';
+
+  document.getElementById('bleExportJsonBtn')!.onclick = async () => {
+    const pf = getActiveBleProfile();
+    if (!pf || pf.buttons.length === 0) {
+      toast('Add at least one button to a remote before exporting');
+      return;
+    }
+    try {
+      const chosen = await save({
+        defaultPath: `${safeSlug(pf.profile)}.ble.json`,
+        filters: [{ name: 'BLE Remote JSON', extensions: ['json'] }],
+      });
+      if (!chosen) return;
+      const payload = {
+        format: 'sharkos-ble-remote-v1',
+        remote: pf.profile,
+        exported_at: new Date().toISOString(),
+        buttons: pf.buttons.map((b) => ({
+          label: b.label,
+          mac: b.mac || '',
+          raw_hex: b.raw_hex || '',
+          manufacturer: b.manufacturer || '',
+          service_uuid: b.service_uuid || '',
+          name: b.name || '',
+          spoof_mac: !!b.spoof_mac,
+          goes: b.goes || 1,
+          max_power: true,
+        })),
+      };
+      await writeFile(chosen, new TextEncoder().encode(JSON.stringify(payload, null, 2) + '\n'));
+      toast(`Exported ${pf.buttons.length} button(s) to JSON`);
+    } catch (e) {
+      toast(`Export JSON error: ${String(e)}`);
+    }
+  };
+
+  document.getElementById('bleExportCsvBtn')!.onclick = async () => {
+    const pf = getActiveBleProfile();
+    if (!pf || pf.buttons.length === 0) {
+      toast('Add at least one button to a remote before exporting');
+      return;
+    }
+    try {
+      const chosen = await save({
+        defaultPath: `${safeSlug(pf.profile)}.csv`,
+        filters: [{ name: 'CSV Table', extensions: ['csv'] }],
+      });
+      if (!chosen) return;
+      const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const lines = [
+        'remote,button_label,mac,raw_hex,manufacturer,service_uuid,name,spoof_mac,goes',
+        ...pf.buttons.map((b) => [
+          esc(pf.profile),
+          esc(b.label),
+          esc(b.mac || ''),
+          esc(b.raw_hex || ''),
+          esc(b.manufacturer || ''),
+          esc(b.service_uuid || ''),
+          esc(b.name || ''),
+          b.spoof_mac ? 'true' : 'false',
+          String(b.goes || 1),
+        ].join(',')),
+      ];
+      await writeFile(chosen, new TextEncoder().encode(lines.join('\n') + '\n'));
+      toast(`Exported ${pf.buttons.length} button(s) to CSV`);
+    } catch (e) {
+      toast(`Export CSV error: ${String(e)}`);
+    }
+  };
+
+  const collectBleForm = () => {
+    const raw_hex = (document.getElementById('bleEmuRaw') as HTMLInputElement).value.replace(/\s+/g, '');
+    const name = (document.getElementById('bleEmuName') as HTMLInputElement).value.trim();
+    const service_uuid = (document.getElementById('bleEmuUuid') as HTMLInputElement).value.trim();
+    const manufacturer = (document.getElementById('bleEmuManuf') as HTMLInputElement).value.replace(/\s+/g, '');
+    const mac = (document.getElementById('bleEmuMac') as HTMLInputElement).value.trim();
+    const spoof_mac = (document.getElementById('bleEmuSpoof') as HTMLInputElement).checked;
+    const goes = Math.max(1, parseInt((document.getElementById('bleEmuGoes') as HTMLInputElement).value, 10) || 1);
+    return { raw_hex, name, service_uuid, manufacturer, mac, spoof_mac, goes };
+  };
+
+  document.getElementById('bleBlastBtn')!.onclick = () => {
+    const f = collectBleForm();
+    if (!f.raw_hex && !f.manufacturer && !f.name && !f.service_uuid) {
+      toast('Scan a remote or enter Raw Adv Hex / Name first');
+      return;
+    }
+    toast(`⚡ Blasting BLE (${f.goes}× @ MAX)...`);
+    return sendCmd('ble.blast', { ...f, max_power: true });
+  };
+  document.getElementById('bleEmuStartBtn')!.onclick = () => {
+    const f = collectBleForm();
+    toast('Starting continuous BLE broadcast...');
+    return sendCmd('ble.emulate.start', { ...f, goes: 0, duration_ms: 0 });
+  };
+  document.getElementById('bleEmuStopBtn')!.onclick = () => sendCmd('ble.emulate.stop');
+
+  document.getElementById('bleProfSelect')!.onchange = (ev) => {
+    const val = (ev.target as HTMLSelectElement).value;
+    if (val) (document.getElementById('bleProfName') as HTMLInputElement).value = val;
+    renderBleProfilesUI();
+  };
+  document.getElementById('bleSaveBtnProf')!.onclick = () => {
+    const profName = ((document.getElementById('bleProfName') as HTMLInputElement).value || '').trim() || 'My Remote';
+    const btnLabel = ((document.getElementById('bleProfBtnLabel') as HTMLInputElement).value || '').trim() || 'Button';
+    const f = collectBleForm();
+    if (!f.raw_hex && !f.manufacturer && !f.name && !f.service_uuid) {
+      toast('Capture or enter a BLE blast payload before saving');
+      return;
+    }
+    const all = loadBleProfiles();
+    let pf = all.find((p) => p.profile.toLowerCase() === profName.toLowerCase());
+    if (!pf) {
+      pf = { profile: profName, buttons: [] };
+      all.push(pf);
+    }
+    const existing = pf.buttons.findIndex((b) => b.label.toLowerCase() === btnLabel.toLowerCase());
+    const entry: BleRemoteButton = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      label: btnLabel,
+      ...f,
+    };
+    if (existing >= 0) pf.buttons[existing] = entry;
+    else pf.buttons.push(entry);
+    saveBleProfiles(all);
+    const sel = document.getElementById('bleProfSelect') as HTMLSelectElement;
+    sel.value = pf.profile;
+    renderBleProfilesUI();
+    renderHomeProfiles();
+    toast(`Saved "${btnLabel}" to ${pf.profile}`);
+  };
+  document.getElementById('bleDelProfBtn')!.onclick = () => {
+    const sel = document.getElementById('bleProfSelect') as HTMLSelectElement;
+    if (!sel.value) return;
+    saveBleProfiles(loadBleProfiles().filter((p) => p.profile !== sel.value));
+    renderBleProfilesUI();
+    renderHomeProfiles();
+    toast(`Deleted remote "${sel.value}"`);
+  };
+
+  const closeBleRenameModal = () => {
+    document.getElementById('bleRenameModal')?.classList.remove('open');
+  };
+  document.getElementById('bleRenameProfBtn')!.onclick = () => {
+    const sel = document.getElementById('bleProfSelect') as HTMLSelectElement;
+    if (!sel.value) { toast('No remote selected to rename'); return; }
+    const input = document.getElementById('bleRenameInput') as HTMLInputElement;
+    input.value = sel.value;
+    document.getElementById('bleRenameModal')?.classList.add('open');
+    window.setTimeout(() => { input.focus(); input.select(); }, 60);
+  };
+  document.getElementById('bleRenameModalClose')!.onclick = closeBleRenameModal;
+  document.getElementById('bleRenameCancelBtn')!.onclick = closeBleRenameModal;
+  document.getElementById('bleRenameConfirmBtn')!.onclick = () => {
+    const sel = document.getElementById('bleProfSelect') as HTMLSelectElement;
+    const oldName = sel.value;
+    const newName = ((document.getElementById('bleRenameInput') as HTMLInputElement).value || '').trim();
+    if (!oldName) { closeBleRenameModal(); return; }
+    if (!newName) { toast('Enter a remote name'); return; }
+    if (newName === oldName) { closeBleRenameModal(); return; }
+    const all = loadBleProfiles();
+    if (all.some((p) => p.profile.toLowerCase() === newName.toLowerCase() && p.profile !== oldName)) {
+      toast(`Remote "${newName}" already exists`);
+      return;
+    }
+    const target = all.find((p) => p.profile === oldName);
+    if (target) {
+      target.profile = newName;
+      saveBleProfiles(all);
+      const profNameIn = document.getElementById('bleProfName') as HTMLInputElement | null;
+      if (profNameIn) profNameIn.value = newName;
+      sel.value = newName;
+      renderBleProfilesUI();
+      const selAfter = document.getElementById('bleProfSelect') as HTMLSelectElement | null;
+      if (selAfter) selAfter.value = newName;
+      renderBleProfilesUI();
+      renderHomeProfiles();
+      toast(`Renamed remote to "${newName}"`);
+    }
+    closeBleRenameModal();
+  };
+
+  document.getElementById('bleGattBtn')!.onclick = () => {
+    toast('Exploring target GATT & reading chars...');
+    sendCmd('ble.gatt.explore', { mac: (document.getElementById('bleGattMac') as HTMLInputElement).value.trim() });
+  };
+  document.getElementById('bleTrackStartBtn')!.onclick = () => {
+    const mac = (document.getElementById('bleGattMac') as HTMLInputElement).value.trim();
+    const rb = document.getElementById('bleRadarBadge');
+    if (rb) { rb.className = 'badge warn'; rb.textContent = 'TRACK'; }
+    toast(mac ? `Tracking ${mac}...` : 'Tracking nearest BLE RSSI...');
+    sendCmd('ble.track.start', { mac });
+  };
+  document.getElementById('bleTrackStopBtn')!.onclick = () => {
+    sendCmd('ble.track.stop');
+    const rb = document.getElementById('bleRadarBadge');
+    if (rb) { rb.className = 'badge nc'; rb.textContent = 'IDLE'; }
+  };
+  document.getElementById('hidScriptBtn')!.onclick = () => {
+    toast('Running HID script...');
+    sendCmd('hid.script', { script: (document.getElementById('hidScriptInput') as HTMLInputElement).value });
+  };
+  document.getElementById('nrfStartBtn')!.onclick = () => { toast('Starting nRF24 scan...'); sendCmd('nrf.scan.start'); };
+  document.getElementById('nrfStopBtn')!.onclick = () => sendCmd('nrf.scan.stop');
+  document.getElementById('nrfClearBtn')!.onclick = () => {
+    nrfBins.fill(0);
+    if (nrfChart) {
+      nrfChart.data.labels = nrfBins.map((_, i) => String(2400 + i));
+      nrfChart.data.datasets[0].data = [...nrfBins];
+      nrfChart.update('none');
+    }
+  };
+
+  // Tools: NFC / IR / GPIO
+  document.getElementById('nfcStartBtn')!.onclick = () => { toast('Polling A/B/F & Apple ECP...'); sendCmd('nfc.poll.start'); };
+  document.getElementById('nfcDumpBtn')!.onclick = () => { toast('Dumping Tag / Inspecting EMV...'); sendCmd('nfc.dump'); };
+  document.getElementById('nfcReaderBtn')!.onclick = () => { toast('Probing for 13.56 MHz Reader...'); sendCmd('nfc.reader.detect'); };
+  document.getElementById('nfcStopBtn')!.onclick = () => sendCmd('nfc.poll.stop');
+  document.getElementById('nfcWriteBtn')!.onclick = () => {
+    const kind = (document.getElementById('nfcNdefKind') as HTMLSelectElement).value;
+    const val = (document.getElementById('nfcWriteText') as HTMLInputElement).value.trim();
+    const pass = (document.getElementById('nfcNdefPass') as HTMLInputElement).value;
+    toast(`Writing NDEF (${kind}) to NTAG...`);
+    sendCmd('nfc.ndef.write', { kind, text: val, url: val, ssid: val, pass });
+  };
+  document.getElementById('nfcExportBtn')!.onclick = async () => {
+    if (!lastNfcDump || !lastNfcDump.uid) { toast('Run Dump/EMV on a tag first'); return; }
+    try {
+      const uidFmt = String(lastNfcDump.uid).toUpperCase().match(/.{1,2}/g)?.join(' ') || lastNfcDump.uid;
+      const chosen = await save({ defaultPath: `sharkos_${lastNfcDump.uid}.nfc`, filters: [{ name: 'Flipper NFC', extensions: ['nfc'] }] });
+      if (!chosen) return;
+      const lines = [
+        'Filetype: Flipper NFC device',
+        'Version: 4',
+        `Device type: ${String(lastNfcDump.kind || 'NTAG2xx').includes('NTAG') ? 'NTAG2xx' : 'ISO14443-3A'}`,
+        `UID: ${uidFmt}`,
+        'ATQA: 00 44',
+        'SAK: 00',
+      ];
+      if (Array.isArray(lastNfcDump.pages)) {
+        lines.push(`Pages total: ${lastNfcDump.pages.length}`);
+        lastNfcDump.pages.forEach((p: string, idx: number) => {
+          lines.push(`Page ${idx}: ${(p.match(/.{1,2}/g) || []).join(' ')}`);
+        });
+      }
+      await writeFile(chosen, new TextEncoder().encode(lines.join('\n') + '\n'));
+      toast('Saved Flipper .nfc file!');
+    } catch (e) { toast(`Export .nfc error: ${String(e)}`); }
+  };
+  document.getElementById('nfcEmulateBtn')!.onclick = () => { toast('Emulating NFC UID...'); sendCmd('nfc.emulate', { uid: (document.getElementById('nfcEmuText') as HTMLInputElement).value }); };
+  document.getElementById('nfcP2pBtn')!.onclick = () => { toast('Probing NFC P2P...'); sendCmd('nfc.p2p', { text: (document.getElementById('nfcEmuText') as HTMLInputElement).value }); };
+  document.getElementById('nfcClearSavedBtn')!.onclick = () => { localStorage.removeItem(SAVED_NFC_KEY); renderSavedNfc(); };
+
+  document.querySelectorAll<HTMLElement>('[data-ir-preset]').forEach((b) => {
+    b.onclick = () => { toast(`Sending IR ${b.dataset.irPreset}...`); sendCmd('ir.universal', { preset: b.dataset.irPreset }); };
+  });
+  document.getElementById('irSendBtn')!.onclick = () => {
+    const [a, c] = (document.getElementById('irCmdInput') as HTMLInputElement).value.split(',').map((n) => parseInt(n.trim(), 10) || 0);
+    const proto = (document.getElementById('irProto') as HTMLSelectElement).value;
+    toast(`Sending ${proto} IR...`);
+    return sendCmd('ir.send', { proto, addr: a, cmd: c });
+  };
+  document.getElementById('irSaveProfBtn')!.onclick = () => {
+    const [a, c] = (document.getElementById('irCmdInput') as HTMLInputElement).value.split(',').map((n) => parseInt(n.trim(), 10) || 0);
+    const proto = (document.getElementById('irProto') as HTMLSelectElement).value;
+    addQuickProfile({
+      kind: 'ir',
+      title: `IR ${proto} (${a},${c})`,
+      subtitle: `Protocol ${proto} · Addr ${a} Cmd ${c}`,
+      action: 'ir.send',
+      params: { proto, addr: a, cmd: c },
+    });
+    toast(`Saved IR profile (${proto} ${a},${c})`);
+  };
+  document.getElementById('irLearnStartBtn')!.onclick = () => { toast('IR Learn active — press remote'); sendCmd('ir.recv.start'); };
+  document.getElementById('irLearnStopBtn')!.onclick = () => sendCmd('ir.recv.stop');
+  document.getElementById('irClearSavedBtn')!.onclick = () => { localStorage.removeItem(SAVED_IR_KEY); renderSavedIr(); };
+
+  document.getElementById('scopeStartBtn')!.onclick = () => { toast('Streaming ADC GPIO3...'); sendCmd('oscilloscope.start'); };
+  document.getElementById('scopeStopBtn')!.onclick = () => sendCmd('oscilloscope.stop');
+  document.getElementById('waveStartBtn')!.onclick = () => {
+    const f = parseInt((document.getElementById('waveFreqInput') as HTMLInputElement).value, 10) || 1000;
+    toast(`Starting ${f} Hz wave...`);
+    sendCmd('wave.start', { freq_hz: f });
+  };
+  document.getElementById('waveStopBtn')!.onclick = () => sendCmd('wave.stop');
+  document.getElementById('waveSaveProfBtn')!.onclick = () => {
+    const f = parseInt((document.getElementById('waveFreqInput') as HTMLInputElement).value, 10) || 1000;
+    addQuickProfile({
+      kind: 'wave',
+      title: `Wave ${f} Hz`,
+      subtitle: `GPIO47 50% duty square wave`,
+      action: 'wave.start',
+      params: { freq_hz: f },
+    });
+    toast(`Saved Wave ${f} Hz profile`);
+  };
+  document.getElementById('i2cScanBtn')!.onclick = () => { toast('Scanning I2C bus...'); sendCmd('i2c.scan.once'); };
+  document.getElementById('gpioReadBtn')!.onclick = () => { toast('Reading GPIOs...'); sendCmd('gpio.read'); };
+  document.getElementById('dhtReadBtn')!.onclick = () => { toast('Reading DHT11...'); sendCmd('dht.read'); };
+  document.getElementById('gpsReadBtn')!.onclick = () => { toast('Polling UART1 GPS...'); sendCmd('gps.read'); };
+  document.getElementById('gpioMonStartBtn')!.onclick = () => { toast('GPIO Edge Monitor started'); sendCmd('gpio.monitor.start'); };
+  document.getElementById('gpioMonStopBtn')!.onclick = () => sendCmd('gpio.monitor.stop');
+  document.getElementById('cellScanBtn')!.onclick = async () => {
+    const out = document.getElementById('cell-scan-output');
+    if (out) out.textContent = 'Scanning Android TelephonyManager...';
+    try {
+      const raw = await invoke<string>('cell_scan_start');
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed && parsed.ok) {
+        const lines: string[] = [];
+        lines.push(`${parsed.operator || 'Carrier'} · ${parsed.count ?? 0} cell(s)`);
+        for (const c of (parsed.cells || []).slice(0, 8)) {
+          const reg = c.registered ? ' [REG]' : '';
+          lines.push(`${c.type || 'CELL'}${reg} ${c.mcc}-${c.mnc} CID:${c.cid} PCI:${c.pci ?? '-'} TAC:${c.tac ?? '-'} ARFCN:${c.earfcn ?? '-'} ${c.signal_dbm} dBm`);
+        }
+        const text = lines.join('\n') || 'No cell info returned.';
+        if (out) out.textContent = text;
+        toast(`Found ${parsed.count ?? 0} cell(s)`);
+      } else {
+        const msg = parsed?.error === 'permission_required'
+          ? `Permission requested: ${(parsed.missing || []).join(', ')}. Grant & tap Cell Info again.`
+          : `Cell scan error: ${parsed?.error || raw}`;
+        if (out) out.textContent = msg;
+        toast(msg);
+      }
+    } catch (e) {
+      if (out) out.textContent = `Cell scan error: ${String(e)}`;
+      toast(String(e));
+    }
+  };
+  document.getElementById('sensorStartBtn')?.addEventListener('click', async () => {
+    try {
+      await invoke('start_sensor_listener');
+      const ro = document.getElementById('sensorReadout');
+      if (ro) { ro.textContent = 'LIVE'; ro.classList.add('ok'); }
+      toast('Accelerometer stream started');
+    } catch (e) { toast(String(e)); }
+  });
+  document.getElementById('sensorStopBtn')?.addEventListener('click', async () => {
+    try {
+      await invoke('stop_sensor_listener');
+      const ro = document.getElementById('sensorReadout');
+      if (ro) { ro.textContent = 'STOPPED'; ro.classList.remove('ok'); }
+      toast('Accelerometer stream stopped');
+    } catch (e) { toast(String(e)); }
+  });
+
+  // Tools: RF & Crypto Algorithms
+  document.getElementById('algoRunBtn')!.onclick = async () => {
+    const name = (document.getElementById('algoSelect') as HTMLSelectElement).value;
+    const hex = (document.getElementById('algoHex') as HTMLInputElement).value;
+    const text = (document.getElementById('algoText') as HTMLInputElement).value;
+    const key = (document.getElementById('algoKey') as HTMLInputElement).value;
+    const out = document.getElementById('algoOutput')!;
+    try {
+      const res = await invoke<string>('run_algorithm', {
+        name,
+        params: JSON.stringify({ hex, text, key, shift: parseInt(key, 10) || 3 }),
+      });
+      out.textContent = `${name}:\n${res}`;
+      toast(`Ran ${name}`);
+    } catch (e) { out.textContent = `Error: ${String(e)}`; }
+  };
+
+  // Tools: Mini-Apps (Pomodoro, Password Gen, SD)
+  let pomoSec = 25 * 60;
+  let pomoBreak = false;
+  let pomoTimer: number | null = null;
+  const renderPomo = () => {
+    const m = Math.floor(pomoSec / 60).toString().padStart(2, '0');
+    const s = (pomoSec % 60).toString().padStart(2, '0');
+    document.getElementById('pomoDisplay')!.textContent = `${m}:${s}`;
+  };
+  document.getElementById('pomoToggleBtn')!.onclick = (e) => {
+    const btn = e.target as HTMLButtonElement;
+    if (pomoTimer) {
+      window.clearInterval(pomoTimer); pomoTimer = null; btn.textContent = '▶ Start';
+    } else {
+      btn.textContent = '⏸ Pause';
+      setMascot('FOCUS', '( ⌐■_■ ) Pomodoro running — stay locked in!', true);
+      pomoTimer = window.setInterval(() => {
+        if (pomoSec > 0) { pomoSec--; renderPomo(); }
+        else { window.clearInterval(pomoTimer!); pomoTimer = null; toast('Timer complete!'); }
+      }, 1000);
+    }
+  };
+  document.getElementById('pomoResetBtn')!.onclick = () => {
+    if (pomoTimer) { window.clearInterval(pomoTimer); pomoTimer = null; }
+    document.getElementById('pomoToggleBtn')!.textContent = '▶ Start';
+    pomoSec = (pomoBreak ? 5 : 25) * 60;
+    renderPomo();
+  };
+  document.getElementById('pomoModeBtn')!.onclick = (e) => {
+    pomoBreak = !pomoBreak;
+    pomoSec = (pomoBreak ? 5 : 25) * 60;
+    (e.target as HTMLButtonElement).textContent = pomoBreak ? '25m Focus' : '5m Break';
+    const ph = document.getElementById('pomoPhase')!;
+    ph.textContent = pomoBreak ? 'BREAK' : 'FOCUS';
+    ph.className = `badge ${pomoBreak ? 'warn' : 'pass'}`;
+    renderPomo();
+  };
+
+  const genPass = () => {
+    const len = Math.max(8, Math.min(64, parseInt((document.getElementById('passLen') as HTMLInputElement).value, 10) || 20));
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*_-';
+    const buf = new Uint32Array(len);
+    crypto.getRandomValues(buf);
+    const pw = Array.from(buf, (n) => alphabet[n % alphabet.length]).join('');
+    document.getElementById('passDisplay')!.textContent = pw;
+  };
+  document.getElementById('passGenBtn')!.onclick = genPass;
+  document.getElementById('passCopyBtn')!.onclick = async () => {
+    const pw = document.getElementById('passDisplay')!.textContent || '';
+    try { await navigator.clipboard.writeText(pw); toast('Password copied'); } catch { toast('Generated'); }
+  };
+  genPass();
+
+  document.getElementById('sdInfoBtn')!.onclick = () => { toast('Reading FFat stats...'); sendCmd('sd.info'); };
+  document.getElementById('filesListBtn')!.onclick = () => { toast('Listing /...'); sendCmd('files.list', { path: '/' }); };
+  document.getElementById('fileWriteBtn')!.onclick = () => sendCmd('files.write', {
+    path: (document.getElementById('filePathInput') as HTMLInputElement).value,
+    content: (document.getElementById('fileContentInput') as HTMLInputElement).value,
+  });
+  document.getElementById('fileReadBtn')!.onclick = () => sendCmd('files.read', {
+    path: (document.getElementById('filePathInput') as HTMLInputElement).value,
+  });
+  document.getElementById('fileRenameBtn')!.onclick = () => sendCmd('files.rename', {
+    from: (document.getElementById('filePathInput') as HTMLInputElement).value,
+    to: (document.getElementById('fileRenameInput') as HTMLInputElement).value,
+  });
+  document.getElementById('fileDeleteBtn')!.onclick = () => sendCmd('files.delete', {
+    path: (document.getElementById('filePathInput') as HTMLInputElement).value,
+  });
+  document.getElementById('sdFormatBtn')!.onclick = () => {
+    if (window.confirm('Format ESP32 FFat storage partition?')) sendCmd('sd.format', { confirm: true });
+  };
+  document.getElementById('sdFlashBtn')!.onclick = () => {
+    const p = (document.getElementById('filePathInput') as HTMLInputElement).value;
+    if (window.confirm(`Flash firmware image ${p}?`)) sendCmd('sd.flash', { path: p, confirm: true });
+  };
+
+  // Diagnostics controls
+  document.getElementById('diagRunBtn')!.onclick = async () => {
+    toast('Running real-world hardware diag (~10s)...');
+    setMascot('TESTING', '( ◉_◉ ) running real radio diagnostics...');
+    await sendCmd('diag.run');
+  };
+  document.getElementById('diagStatusBtn')!.onclick = () => { toast('Checking radio health...'); sendCmd('device.status'); };
+  document.getElementById('sysInfoBtn')!.onclick = () => { toast('Fetching ESP32 sys info...'); sendCmd('sys.info'); };
+  document.getElementById('sysRestartBtn')!.onclick = () => { toast('Rebooting ESP32...'); sendCmd('sys.restart'); };
+
+  // Config: PostgreSQL & MQTT
+  document.getElementById('pg-save')!.onclick = async () => {
+    const badge = document.getElementById('pgBadge')!;
+    try {
+      const msg = await invoke<string>('set_pg_settings', {
+        host: (document.getElementById('pg-host') as HTMLInputElement).value,
+        port: parseInt((document.getElementById('pg-port') as HTMLInputElement).value, 10) || 5432,
+        database: (document.getElementById('pg-database') as HTMLInputElement).value,
+        username: (document.getElementById('pg-username') as HTMLInputElement).value,
+        password: (document.getElementById('pg-password') as HTMLInputElement).value,
+      });
+      badge.className = 'badge pass'; badge.textContent = 'OK';
+      toast(msg);
+    } catch (e) { badge.className = 'badge fail'; badge.textContent = 'ERR'; toast(String(e)); }
+  };
+
+  document.getElementById('mqtt-save')!.onclick = async () => {
+    const badge = document.getElementById('mqttBadge')!;
+    const ssid = (document.getElementById('mqtt-wifi-ssid') as HTMLInputElement).value;
+    const wpwd = (document.getElementById('mqtt-wifi-password') as HTMLInputElement).value;
+    const host = (document.getElementById('mqtt-host') as HTMLInputElement).value;
+    const port = parseInt((document.getElementById('mqtt-port') as HTMLInputElement).value, 10) || 1883;
+    const user = (document.getElementById('mqtt-username') as HTMLInputElement).value;
+    const pass = (document.getElementById('mqtt-password') as HTMLInputElement).value;
+    const cid = (document.getElementById('mqtt-client-id') as HTMLInputElement).value;
+    try {
+      const msg = await invoke<string>('set_mqtt_settings', { host, port, username: user, password: pass, clientId: cid });
+      badge.className = 'badge pass'; badge.textContent = 'OK';
+      toast(msg);
+      if (ssid && selectedMac) {
+        await sendCmd('wifi.mqtt.config', { ssid, wifi_password: wpwd, mqtt_host: host, mqtt_port: port, mqtt_username: user, mqtt_password: pass });
+      }
+    } catch (e) { badge.className = 'badge fail'; badge.textContent = 'ERR'; toast(String(e)); }
+  };
+
+  // Auto-discover & authenticate bonded SharkOS device on app launch
+  initLteSdrUi();
+  initTxPowerUi();
+  initMediatekCheckUi();
+  initCapturesQuickJump();
+  initIdentityUi();
+  initCustomFreqPresets();
+  (window as any).__onSharkBleState = (ok: boolean) => {
+    isConnected = !!ok;
+    if (!ok) offlineDismissed = false;
+    updateBlePill();
+  };
+  document.getElementById('connectGateBtn')?.addEventListener('click', () => {
+    document.getElementById('connectGateModal')?.classList.remove('open');
+    openBleModal();
+  });
+  document.getElementById('connectGateOfflineBtn')?.addEventListener('click', () => {
+    offlineDismissed = true;
+    document.getElementById('connectGateModal')?.classList.remove('open');
+  });
+  updateConnectGate();
+  autoConnectBondedShark();
+});
+
+// ==================== LTE SDR (NoModem) UI ====================
+const lteCellsMap = new Map<string, any>();
+const lteSelectedBands = new Set<number>([30]);
+
+function upsertLteCell(c: any) {
+  const key = `${c.band}:${c.mhz}:${c.pci}`;
+  lteCellsMap.set(key, c);
+  renderLteCells();
+}
+
+function renderLteCells() {
+  const list = document.getElementById('lteCellsList');
+  if (!list) return;
+  const cells = Array.from(lteCellsMap.values()).sort((a, b) => (b.signal_db ?? -999) - (a.signal_db ?? -999));
+  if (cells.length === 0) {
+    list.innerHTML = '<div class="diag-detail">No LTE cells buffered yet. Tap Scan Towers (B30 ★ verified on silicon).</div>';
+    return;
+  }
+  list.innerHTML = '';
+  cells.forEach((c) => {
+    const row = document.createElement('div');
+    row.className = 'diag-row';
+    const plmn = Array.isArray(c.plmn) ? c.plmn.join(', ') : '';
+    const extra = [plmn && `PLMN ${plmn}`, c.tac != null && `TAC ${c.tac}`, c.cell_id != null && `CID ${c.cell_id}`]
+      .filter(Boolean).join(' · ');
+    const lteKey = `B${c.band}:${c.pci}`;
+    const lteId = resolveIdentity('lte', lteKey, { broadcastName: `B${c.band} · ${Number(c.mhz).toFixed(1)} MHz · PCI ${c.pci}` });
+    row.innerHTML = `
+      <div>
+        <div class="diag-name">${lteId.name}</div>
+        <div class="diag-detail">${c.duplex || 'FDD'} ${c.cp || 'normal'} · SNR ${Number(c.snr_db ?? 0).toFixed(1)} dB${extra ? ' · ' + extra : ''}</div>
+      </div>
+      <span class="badge pass">${Number(c.signal_db ?? 0).toFixed(1)} dB</span>
+    `;
+    row.onclick = () => openIdentitySheet('lte', lteKey, lteId.name, `${c.duplex || 'FDD'} ${c.cp || 'normal'} · SNR ${Number(c.snr_db ?? 0).toFixed(1)} dB${extra ? ' · ' + extra : ''}`);
+    list.appendChild(row);
+  });
+}
+
+function renderLteUplink(u: any) {
+  const badge = document.getElementById('lteUplinkBadge');
+  const meta = document.getElementById('lteUplinkMeta');
+  if (u.error) {
+    if (badge) { badge.className = 'badge fail'; badge.textContent = 'ERR'; }
+    if (meta) meta.textContent = `Uplink sweep error: ${u.error}`;
+    toast(`Uplink sweep failed: ${u.error}`);
+    return;
+  }
+  if (u.started) {
+    if (badge) { badge.className = 'badge warn'; badge.textContent = 'SWEEPING'; }
+    toast(`Uplink sweep started (B${u.band})`);
+    return;
+  }
+  const pts: [number, number][] = Array.isArray(u.pts) ? u.pts : [];
+  if (badge) {
+    badge.className = (u.delta_db ?? 0) >= 6 ? 'badge pass' : 'badge nc';
+    badge.textContent = `PK ${Number(u.peak_db ?? -99).toFixed(1)} dB`;
+  }
+  if (meta) {
+    meta.textContent = `B${u.band} UL (${u.lo}–${u.hi} MHz) · Peak ${u.peak_mhz} MHz @ ${u.peak_db} dBFS · Floor ${u.floor_db} dBFS · Δ +${u.delta_db} dB`;
+  }
+  const canvas = document.getElementById('lteUplinkChart') as HTMLCanvasElement | null;
+  if (!canvas || pts.length === 0) return;
+  const rect = canvas.parentElement?.getBoundingClientRect();
+  canvas.width = Math.max(240, Math.floor((rect?.width || 300) - 8));
+  canvas.height = Math.max(120, Math.floor((rect?.height || 140) - 8));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const minDb = Math.min(-65, ...pts.map((p) => p[1] - 4));
+  const maxDb = Math.max(-10, ...pts.map((p) => p[1] + 4));
+  const barW = Math.max(2, (w - 16) / pts.length - 2);
+  pts.forEach(([mhz, db], idx) => {
+    const norm = Math.max(0, Math.min(1, (db - minDb) / (maxDb - minDb)));
+    const bh = norm * (h - 24);
+    const x = 8 + idx * ((w - 16) / pts.length);
+    const y = h - 18 - bh;
+    ctx.fillStyle = mhz === u.peak_mhz ? '#3dff8f' : '#4fd8ff';
+    ctx.fillRect(x, y, barW, bh);
+  });
+  ctx.fillStyle = '#9ca3af';
+  ctx.font = '10px monospace';
+  ctx.fillText(`${pts[0][0]} MHz`, 8, h - 4);
+  ctx.fillText(`${pts[pts.length - 1][0]} MHz`, w - 58, h - 4);
+}
+
+function initLteSdrUi() {
+  const bandStrip = document.getElementById('lteBandStrip');
+  bandStrip?.querySelectorAll<HTMLButtonElement>('[data-lte-band]').forEach((btn) => {
+    btn.onclick = () => {
+      const b = parseInt(btn.dataset.lteBand || '30', 10);
+      const scope = (document.getElementById('lteScopeSelect') as HTMLSelectElement)?.value || 'single';
+      if (scope === 'single') {
+        lteSelectedBands.clear();
+        lteSelectedBands.add(b);
+      } else {
+        if (lteSelectedBands.has(b) && lteSelectedBands.size > 1) lteSelectedBands.delete(b);
+        else lteSelectedBands.add(b);
+      }
+      bandStrip.querySelectorAll<HTMLButtonElement>('[data-lte-band]').forEach((other) => {
+        const ob = parseInt(other.dataset.lteBand || '0', 10);
+        other.className = lteSelectedBands.has(ob) ? 'btn sm primary' : 'btn sm ghost';
+      });
+    };
+  });
+
+  const startBtn = document.getElementById('lteStartBtn');
+  if (startBtn) startBtn.onclick = () => {
+    const scope = (document.getElementById('lteScopeSelect') as HTMLSelectElement)?.value || 'single';
+    const windowS = Math.max(5, Math.min(120, parseInt((document.getElementById('lteWindowInput') as HTMLInputElement)?.value || '30', 10) || 30));
+    const cycle = !!(document.getElementById('lteCycleCheck') as HTMLInputElement)?.checked;
+    const bands = Array.from(lteSelectedBands);
+    startRadioDarkCountdown(windowS);
+    sendCmd('cell.scan.start', { scope, bands, window_s: windowS, cycle, gap_s: 0 });
+  };
+  const stopBtn = document.getElementById('lteStopBtn');
+  if (stopBtn) stopBtn.onclick = () => sendCmd('cell.scan.stop');
+  const statusBtn = document.getElementById('lteStatusBtn');
+  if (statusBtn) statusBtn.onclick = () => sendCmd('cell.scan.status');
+  const ulBtn = document.getElementById('lteUplinkBtn');
+  if (ulBtn) ulBtn.onclick = () => {
+    const band = parseInt((document.getElementById('lteUplinkBand') as HTMLSelectElement)?.value || '30', 10) || 30;
+    const badge = document.getElementById('lteUplinkBadge');
+    if (badge) { badge.textContent = 'SWEEPING'; badge.className = 'badge warn'; }
+    sendCmd('cell.uplink.scan', { band });
+  };
+  const stBtn = document.getElementById('lteSelftestBtn');
+  if (stBtn) stBtn.onclick = () => sendCmd('cell.selftest');
+  const xtBtn = document.getElementById('lteXtalBtn');
+  if (xtBtn) xtBtn.onclick = () => sendCmd('cell.xtal.get');
+  const lkStart = document.getElementById('lteLockStartBtn');
+  if (lkStart) lkStart.onclick = () => {
+    const mhz = parseFloat((document.getElementById('lteLockMhz') as HTMLInputElement)?.value || '2354.9') || 2354.9;
+    sendCmd('cell.lock.start', { mhz, window_s: 20 });
+  };
+  const lkStop = document.getElementById('lteLockStopBtn');
+  if (lkStop) lkStop.onclick = () => sendCmd('cell.lock.stop');
+  const spStart = document.getElementById('sdrSpecStartBtn');
+  if (spStart) spStart.onclick = () => {
+    const f_start = parseInt((document.getElementById('sdrSpecStart') as HTMLInputElement)?.value || '2400', 10) || 2400;
+    const f_stop = parseInt((document.getElementById('sdrSpecStop') as HTMLInputElement)?.value || '2484', 10) || 2484;
+    const step = parseInt((document.getElementById('sdrSpecStep') as HTMLInputElement)?.value || '4', 10) || 4;
+    const badge = document.getElementById('sdrSpecBadge');
+    if (badge) { badge.textContent = 'SWEEPING'; badge.className = 'badge warn'; }
+    startRadioDarkCountdown(18);
+    sendCmd('spectrum.start', { f_start, f_stop, step });
+  };
+  const spStop = document.getElementById('sdrSpecStopBtn');
+  if (spStop) spStop.onclick = () => sendCmd('spectrum.stop');
+}
+
+// ==================== Radio-Dark Expected-Drop Banner ====================
+let radioDarkTimer: number | null = null;
+let radioDarkEndMs = 0;
+
+function setLteActionButtonsDisabled(disabled: boolean) {
+  ['lteStartBtn', 'lteUplinkBtn', 'lteSelftestBtn', 'lteLockStartBtn'].forEach((id) => {
+    const b = document.getElementById(id) as HTMLButtonElement | null;
+    if (b) b.disabled = disabled;
+  });
+}
+
+function clearRadioDarkCountdown() {
+  if (radioDarkTimer !== null) {
+    window.clearInterval(radioDarkTimer);
+    radioDarkTimer = null;
+  }
+  radioDarkEndMs = 0;
+  setLteActionButtonsDisabled(false);
+}
+
+function startRadioDarkCountdown(windowS: number) {
+  clearRadioDarkCountdown();
+  radioDarkEndMs = Date.now() + Math.max(5, windowS) * 1000;
+  setLteActionButtonsDisabled(true);
+  const tick = () => {
+    const remS = Math.round((radioDarkEndMs - Date.now()) / 1000);
+    const badge = document.getElementById('ltePhaseBadge');
+    const el = document.getElementById('lteSummaryText');
+    if (remS >= 0) {
+      if (badge) { badge.textContent = `SCANNING ${remS}s`; badge.className = 'badge warn'; }
+      if (el) el.textContent = `Radio-dark window active (${remS}s left) — BLE drop is expected; prior results stay visible.`;
+    } else if (remS >= -20) {
+      if (badge) { badge.textContent = 'RECONNECTING'; badge.className = 'badge warn'; }
+      if (el) el.textContent = `Waiting for SharkOS BLE restore (${20 + remS}s margin left)...`;
+    } else {
+      clearRadioDarkCountdown();
+      if (badge) { badge.textContent = 'TIMEOUT'; badge.className = 'badge fail'; }
+      if (el) el.textContent = 'SharkOS did not come back — check board power and tap Reconnect.';
+      toast('⚠ SharkOS BLE restore timed out');
+    }
+  };
+  tick();
+  radioDarkTimer = window.setInterval(tick, 1000);
+}
+
+// ==================== Device Identity Sheet & Filter Chips ====================
+let bleIdFilter: 'all' | 'named' | 'vendor' | 'random' = 'all';
+let idModalAddr = '';
+
+function openIdentitySheet(kind: IdentityKind, address: string, broadcastName: string, evidence: string) {
+  idModalAddr = address;
+  const info = resolveIdentity(kind, address, { broadcastName });
+  const title = document.getElementById('idModalTitle');
+  const meta = document.getElementById('idModalMeta');
+  const inp = document.getElementById('idAliasInput') as HTMLInputElement | null;
+  if (title) title.textContent = `${info.name} [${info.source}]`;
+  if (meta) {
+    meta.textContent =
+      `Kind: ${kind.toUpperCase()}\n` +
+      `Address: ${address || '(none)'}${info.randomized ? ' (Randomized/Private)' : ' (Public)'}\n` +
+      `Vendor: ${info.vendor}\n` +
+      `Source: ${info.source}\n` +
+      `Evidence: ${evidence}`;
+  }
+  if (inp) inp.value = info.source === 'ALIAS' ? info.name : '';
+  document.getElementById('identityModal')?.classList.add('open');
+}
+
+function initIdentityUi() {
+  const modal = document.getElementById('identityModal');
+  const close = () => modal?.classList.remove('open');
+  const closeBtn = document.getElementById('idModalClose');
+  if (closeBtn) closeBtn.onclick = close;
+  const saveBtn = document.getElementById('idAliasSaveBtn');
+  if (saveBtn) saveBtn.onclick = () => {
+    const val = ((document.getElementById('idAliasInput') as HTMLInputElement | null)?.value || '').trim();
+    setIdentityAlias(idModalAddr, val);
+    renderBleDeviceList();
+    toast(val ? `Saved alias: ${val}` : 'Alias cleared');
+    close();
+  };
+  const clearBtn = document.getElementById('idAliasClearBtn');
+  if (clearBtn) clearBtn.onclick = () => {
+    setIdentityAlias(idModalAddr, '');
+    renderBleDeviceList();
+    toast('Alias cleared');
+    close();
+  };
+  const exportBtn = document.getElementById('idAliasExportBtn');
+  if (exportBtn) exportBtn.onclick = () => {
+    const json = JSON.stringify(loadIdentityAliases(), null, 2);
+    navigator.clipboard?.writeText(json).catch(() => {});
+    const meta = document.getElementById('idModalMeta');
+    if (meta) meta.textContent = `Aliases JSON (copied if permitted):\n${json}`;
+    toast('Aliases JSON ready');
+  };
+  document.querySelectorAll<HTMLButtonElement>('#bleIdChips [data-id-filter]').forEach((btn) => {
+    btn.onclick = () => {
+      bleIdFilter = (btn.dataset.idFilter as typeof bleIdFilter) || 'all';
+      document.querySelectorAll<HTMLButtonElement>('#bleIdChips [data-id-filter]').forEach((b) => {
+        b.className = b === btn ? 'btn sm primary' : 'btn sm ghost';
+      });
+      renderBleDeviceList();
+    };
+  });
+}
+
+// ==================== Custom Scan Frequency Presets ====================
+function initCustomFreqPresets() {
+  const customBtn = document.getElementById('subghzCustomPresetBtn');
+  const customRow = document.getElementById('subghzCustomRow');
+  const customLo = document.getElementById('subghzCustomLo') as HTMLInputElement | null;
+  const customHi = document.getElementById('subghzCustomHi') as HTMLInputElement | null;
+  const botEl = document.getElementById('subghzBotFreq') as HTMLInputElement | null;
+  const topEl = document.getElementById('subghzTopFreq') as HTMLInputElement | null;
+  const applyCustom = () => {
+    const lo = parseFloat(customLo?.value || '420');
+    const hi = parseFloat(customHi?.value || '445');
+    if (Number.isNaN(lo) || Number.isNaN(hi) || hi <= lo) {
+      toast('Enter valid Low < High MHz');
+      return;
+    }
+    if (botEl) botEl.value = lo.toFixed(1);
+    if (topEl) topEl.value = hi.toFixed(1);
+    toast(`Sub-GHz range: ${lo.toFixed(1)}–${hi.toFixed(1)} MHz`);
+  };
+  if (customBtn && customRow) {
+    customBtn.onclick = () => {
+      const showing = customRow.style.display !== 'none';
+      customRow.style.display = showing ? 'none' : 'flex';
+      if (!showing && customLo && customHi && botEl && topEl) {
+        customLo.value = botEl.value;
+        customHi.value = topEl.value;
+        customLo.focus();
+      }
+      document.querySelectorAll('[data-freq-preset]').forEach((b) => b.classList.remove('active'));
+      customBtn.classList.toggle('active', !showing);
+    };
+  }
+  document.getElementById('subghzCustomApplyBtn')?.addEventListener('click', applyCustom);
+
+  document.querySelectorAll<HTMLButtonElement>('[data-sniff-preset]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.dataset.sniffPreset || '';
+      const loEl = document.getElementById('sniffLow') as HTMLInputElement | null;
+      const hiEl = document.getElementById('sniffHigh') as HTMLInputElement | null;
+      document.querySelectorAll('[data-sniff-preset]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (val === 'custom') { loEl?.focus(); return; }
+      const [lo, hi] = val.split(',');
+      if (loEl && lo) loEl.value = lo;
+      if (hiEl && hi) hiEl.value = hi;
+      toast(`Sniffer range: ${lo}–${hi} MHz`);
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-spec-preset]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.dataset.specPreset || '';
+      const sEl = document.getElementById('sdrSpecStart') as HTMLInputElement | null;
+      const eEl = document.getElementById('sdrSpecStop') as HTMLInputElement | null;
+      const stEl = document.getElementById('sdrSpecStep') as HTMLInputElement | null;
+      document.querySelectorAll('[data-spec-preset]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (val === 'custom') { sEl?.focus(); return; }
+      const [lo, hi, st] = val.split(',');
+      if (sEl && lo) sEl.value = lo;
+      if (eEl && hi) eEl.value = hi;
+      if (stEl && st) stEl.value = st;
+      toast(`Spectrum range: ${lo}–${hi} MHz (step ${st})`);
+    };
+  });
+}
+
+// ==================== TX Power Control UI ====================
+const TXP_RADIOS = ['cc1101_1', 'cc1101_2', 'lora', 'wifi', 'ble', 'nrf24'] as const;
+
+function txpLabel(radio: string, val: number): string {
+  return radio === 'nrf24' ? `Lvl ${val}` : `${val} dBm`;
+}
+
+function applyTxPowerUi(txp: Record<string, number>) {
+  TXP_RADIOS.forEach((r) => {
+    if (typeof txp[r] !== 'number') return;
+    const inp = document.getElementById(`txp-${r}`) as HTMLInputElement | null;
+    const lbl = document.getElementById(`txp-val-${r}`);
+    if (inp) inp.value = String(txp[r]);
+    if (lbl) lbl.textContent = txpLabel(r, txp[r]);
+  });
+}
+
+function initTxPowerUi() {
+  const refresh = document.getElementById('txpRefreshBtn');
+  if (refresh) refresh.onclick = () => sendCmd('tx.power.get');
+  TXP_RADIOS.forEach((r) => {
+    const inp = document.getElementById(`txp-${r}`) as HTMLInputElement | null;
+    const lbl = document.getElementById(`txp-val-${r}`);
+    if (!inp) return;
+    inp.oninput = () => {
+      if (lbl) lbl.textContent = txpLabel(r, parseInt(inp.value, 10) || 0);
+    };
+    inp.onchange = () => {
+      const value = parseInt(inp.value, 10);
+      sendCmd('tx.power.set', { radio: r, value });
+      toast(`TX Power ${r} → ${txpLabel(r, value)}`);
+    };
+  });
+}
+
+// ==================== Captures Quick-Jump (DS 2.0) ====================
+function initCapturesQuickJump() {
+  const bind = (id: string, sub: string) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.onclick = () => openTab('tools', sub);
+  };
+  bind('capJumpJammerBtn', 'jammer');
+  bind('capJumpWifiApBtn', 'wifi');
+  bind('capJumpIrBtn', 'ir');
+  bind('capJumpNfcBtn', 'nfc');
+}
+
+// ==================== MediaTek Passive Exposure Check ====================
+interface MtkLiveAp { ssid: string; bssid: string; ch?: number; rssi?: number; }
+interface MtkCheckResult {
+  ts: string;
+  ssid: string;
+  bssid: string;
+  fw: string;
+  vendor: string;
+  cve2024_20017: 'exposed' | 'not exposed' | 'unknown';
+  pw_bypass: 'exposed' | 'not exposed' | 'unknown';
+  evidence: string;
+}
+
+const MTK_OUIS: Array<{ pfx: string; vendor: string; note: string }> = [
+  { pfx: '00:0C:E7', vendor: 'MediaTek', note: 'MediaTek Inc. OUI' },
+  { pfx: '00:17:C4', vendor: 'MediaTek/Ralink', note: 'Ralink/MediaTek OUI' },
+  { pfx: '7C:8B:CA', vendor: 'TP-Link', note: 'TP-Link OUI (verify SoC)' },
+  { pfx: '50:D4:F7', vendor: 'TP-Link', note: 'TP-Link OUI (verify SoC)' },
+  { pfx: 'B0:BE:76', vendor: 'TP-Link', note: 'TP-Link OUI (verify SoC)' },
+  { pfx: '04:D4:C4', vendor: 'ASUS', note: 'ASUS OUI (verify SoC)' },
+  { pfx: '2C:FD:A1', vendor: 'ASUS', note: 'ASUS OUI (verify SoC)' },
+  { pfx: '64:09:80', vendor: 'Xiaomi', note: 'Xiaomi OUI (verify SoC)' },
+  { pfx: '94:83:C4', vendor: 'GL.iNet', note: 'GL.iNet OUI (verify SoC)' },
+  { pfx: 'D4:6E:0E', vendor: 'TP-Link/Cudy', note: 'Shared vendor OUI (verify SoC)' },
+];
+
+let mtkLiveAps: MtkLiveAp[] = [];
+
+function updateMediatekApPicker(nets: any[]) {
+  mtkLiveAps = nets.map((n: any) => ({
+    ssid: String(n.ssid || '(hidden)'),
+    bssid: String(n.bssid || ''),
+    ch: n.ch,
+    rssi: n.rssi,
+  }));
+  const sel = document.getElementById('mtkApSelect') as HTMLSelectElement | null;
+  if (!sel) return;
+  sel.innerHTML = '';
+  if (mtkLiveAps.length === 0) {
+    sel.innerHTML = '<option value="">— No live APs found —</option>';
+    return;
+  }
+  mtkLiveAps.forEach((ap, i) => {
+    const opt = document.createElement('option');
+    opt.value = String(i);
+    opt.textContent = `${ap.ssid} · ${ap.bssid} (${ap.rssi ?? '?'} dBm)`;
+    sel.appendChild(opt);
+  });
+}
+
+function loadMtkHistory(): MtkCheckResult[] {
+  try {
+    const raw = localStorage.getItem('sharkos_mtk_results');
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+
+function renderMtkHistory() {
+  const list = document.getElementById('mtkHistoryList');
+  if (!list) return;
+  const items = loadMtkHistory().slice(0, 8);
+  if (items.length === 0) { list.innerHTML = ''; return; }
+  list.innerHTML = '';
+  items.forEach((r) => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="badge nc"></span>`;
+    row.querySelector('.list-title')!.textContent = `${r.ssid} (${r.bssid})`;
+    row.querySelector('.list-sub')!.textContent = `${r.ts} · ${r.vendor}${r.fw ? ` · fw ${r.fw}` : ''} · CVE-2024-20017: ${r.cve2024_20017} · Bypass: ${r.pw_bypass}`;
+    row.querySelector('.badge')!.textContent = r.cve2024_20017 === 'unknown' ? 'CHK' : r.cve2024_20017.toUpperCase();
+    list.appendChild(row);
+  });
+}
+
+function initMediatekCheckUi() {
+  renderMtkHistory();
+  const openBtn = document.getElementById('vulnMtkOpenBtn');
+  const panel = document.getElementById('mtkVulnPanel');
+  if (openBtn && panel) {
+    openBtn.onclick = () => {
+      const showing = panel.style.display !== 'none';
+      panel.style.display = showing ? 'none' : 'block';
+      openBtn.textContent = showing ? 'Open' : 'Hide';
+      if (!showing) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
+  }
+  const refresh = document.getElementById('mtkRefreshBtn');
+  if (refresh) {
+    refresh.onclick = () => {
+      sendCmd('wifi.sniffer.start');
+      toast('Refreshing live Wi-Fi AP list...');
+    };
+  }
+  const btn = document.getElementById('mtkCheckBtn');
+  if (!btn) return;
+  btn.onclick = () => {
+    const auth = document.getElementById('mtkAuthCheck') as HTMLInputElement | null;
+    const out = document.getElementById('mtkResultBox');
+    const badge = document.getElementById('mtkStatusBadge');
+    if (!auth?.checked) {
+      if (out) out.textContent = 'Blocked: confirm you own or have written permission to test this network first.';
+      if (badge) { badge.className = 'badge warn'; badge.textContent = 'AUTH'; }
+      return;
+    }
+    const sel = document.getElementById('mtkApSelect') as HTMLSelectElement | null;
+    const idx = parseInt(sel?.value ?? '-1', 10);
+    const ap = mtkLiveAps[idx];
+    if (!ap) {
+      if (out) out.textContent = 'Pick a live AP first (tap ↻ Scan).';
+      return;
+    }
+    const fw = ((document.getElementById('mtkFwInput') as HTMLInputElement | null)?.value || '').trim();
+    const bssidUp = ap.bssid.toUpperCase();
+    const ssidLo = ap.ssid.toLowerCase();
+    const hit = MTK_OUIS.find((m) => bssidUp.startsWith(m.pfx));
+    const ssidVendor = /tp-link|archer|deco/.test(ssidLo) ? 'TP-Link'
+      : /asus|rt-ax|rt-be/.test(ssidLo) ? 'ASUS'
+      : /xiaomi|redmi|miwifi/.test(ssidLo) ? 'Xiaomi'
+      : /gl-|glinet/.test(ssidLo) ? 'GL.iNet'
+      : /cudy/.test(ssidLo) ? 'Cudy' : '';
+    const vendor = hit ? hit.vendor : (ssidVendor || 'Unknown');
+    const evidence = [
+      hit ? `OUI ${hit.pfx} (${hit.note})` : `OUI ${bssidUp.slice(0, 8)} (not in MTK/target table)`,
+      ssidVendor ? `SSID pattern (${ssidVendor})` : 'no target SSID pattern',
+      fw ? `manual FW=${fw}` : 'no FW version supplied',
+    ].join('; ');
+
+    const isMtkDirect = hit?.vendor.includes('MediaTek') ?? false;
+    const cveStatus: MtkCheckResult['cve2024_20017'] = isMtkDirect ? 'unknown' : (vendor === 'Unknown' ? 'unknown' : 'unknown');
+    const bypassStatus: MtkCheckResult['pw_bypass'] = (hit || ssidVendor) ? 'unknown' : 'unknown';
+
+    const rec: MtkCheckResult = {
+      ts: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      ssid: ap.ssid,
+      bssid: ap.bssid,
+      fw,
+      vendor,
+      cve2024_20017: cveStatus,
+      pw_bypass: bypassStatus,
+      evidence,
+    };
+    const hist = [rec, ...loadMtkHistory()].slice(0, 20);
+    localStorage.setItem('sharkos_mtk_results', JSON.stringify(hist));
+    renderMtkHistory();
+    if (badge) { badge.className = isMtkDirect || ssidVendor ? 'badge warn' : 'badge nc'; badge.textContent = vendor.toUpperCase(); }
+    if (out) {
+      out.textContent =
+        `AP: ${ap.ssid} (${ap.bssid})\n` +
+        `Vendor/Chipset: ${vendor}\n` +
+        `Evidence: ${evidence}\n` +
+        `1) CVE-2024-20017 (wappd OOB write): ${cveStatus} — compare FW against vendor MT7622/MT7915 advisory.\n` +
+        `2) MediaTek password-bypass report (SEPARATE, unconfirmed CVE): ${bypassStatus} — passive check only; no exploit frames sent.`;
+    }
+  };
+}

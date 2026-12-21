@@ -1,0 +1,19 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect SharkOS RF Multi-Tool",
+        "description": "Configure how Home Assistant communicates with your SharkOS ESP32-S3.",
+        "data": {
+          "mode": "Transport Mode",
+          "mqtt_topic_prefix": "MQTT Topic Prefix",
+          "host": "ESP32 TCP Host (TCP mode)",
+          "port": "ESP32 TCP Port (TCP mode)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "SharkOS is already configured."
+    }
+  }
+}

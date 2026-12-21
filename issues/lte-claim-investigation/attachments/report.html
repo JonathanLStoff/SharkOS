@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>LTE Payload Sniffing Investigation — Technical &amp; Legal Findings</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 920px; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.55; color: #e6edf3; background: #0d1117; }
+    h1, h2 { color: #58a6ff; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+    th, td { border: 1px solid #30363d; padding: 0.6rem 0.75rem; text-align: left; vertical-align: top; }
+    th { background: #161b22; }
+    .ok { color: #3fb950; font-weight: 700; }
+    .warn { color: #d29922; font-weight: 700; }
+    .bad { color: #f85149; font-weight: 700; }
+    code { background: #161b22; padding: 0.1rem 0.35rem; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Investigation: LTE Payload Sniffing Claims</h1>
+  <p><strong>Ticket:</strong> <code>lte-claim-investigation</code> · <strong>Date:</strong> 2026-12-21</p>
+
+  <h2>1. Verdict Summary</h2>
+  <table>
+    <tr><th>Claim</th><th>Verdict</th><th>Basis</th></tr>
+    <tr>
+      <td>"LTE user-plane traffic cannot be read with SharkOS / ESP32-S3 NoModem."</td>
+      <td class="warn">Confirmed (with qualifier)</td>
+      <td>Standard commercial LTE encrypts RRC signaling and user-plane (UP) PDCP payloads using session keys derived from the USIM secret <code>K</code> (3GPP TS 33.401). Even without encryption, ESP32-S3 <code>esp_sdr</code> captures only narrow bursts (not full continuous 10–20 MHz eNB↔UE schedules) and cannot decode full DL/UL user traffic.</td>
+    </tr>
+    <tr>
+      <td>"Null ciphering (EEA0) is never used."</td>
+      <td class="bad">Needs qualifier</td>
+      <td>3GPP TS 33.401 permits <code>EEA0</code> for unauthenticated emergency calls and in certain misconfigured/roaming/legacy deployments. When EEA0 is active, traffic is unencrypted on the air interface — though a passive ESP32-S3 SDR still lacks the bandwidth, duplexing, and MAC/RLC/PDCP stack to reconstruct arbitrary user-plane flows.</td>
+    </tr>
+    <tr>
+      <td>"Passively receiving any LTE signal is illegal."</td>
+      <td class="bad">Needs qualifier / Overbroad</td>
+      <td>Statutes distinguish <em>unencrypted broadcast/system information</em> (PSS/SSS, MIB/SIB1, cell ID, PLMN, TAC) from <em>intentionally intercepting private electronic communications</em>. Broadcast cell metadata is generally lawful to receive passively; decrypting or intercepting private user traffic without authorization is prohibited in most jurisdictions.</td>
+    </tr>
+  </table>
+
+  <h2>2. Technical Findings (3GPP TS 33.401 &amp; Hardware Limits)</h2>
+  <ul>
+    <li><strong>What SharkOS + NoModem actually decodes:</strong> Downlink sync (PSS/SSS), PBCH/MIB, and SIB1 broadcast metadata (<code>band</code>, <code>mhz</code>, <code>pci</code>, <code>duplex</code>, <code>prb</code>, <code>ports</code>, <code>plmn</code>, <code>tac</code>, <code>cell_id</code>, <code>barred</code>, <code>signal_db</code>, <code>snr_db</code>).</li>
+    <li><strong>Key hierarchy:</strong> LTE derives <code>K_ASME → K_eNB → K_RRCenc / K_RRCint / K_UPenc</code> from the USIM's long-term secret key <code>K</code> via AKA. A passive RF receiver cannot recover <code>K</code> or derive PDCP session keys.</li>
+    <li><strong>Supported ciphers:</strong> <code>EEA1</code> (SNOW 3G), <code>EEA2</code> (AES-128), <code>EEA3</code> (ZUC), and <code>EEA0</code> (null cipher, no confidentiality). Integrity protection uses <code>EIA1–EIA3</code> (never omitted for normal authenticated RRC).</li>
+    <li><strong>Hardware limits on ESP32-S3:</strong> Single half-duplex radio, burst-oriented capture, ~1840–2780 MHz LO tuning window, no simultaneous UL+DL FDD reception, no UE HARQ/PDCP reassembly stack.</li>
+  </ul>
+
+  <h2>3. Legal Findings by Jurisdiction (High-Level)</h2>
+  <table>
+    <tr><th>Jurisdiction</th><th>Broadcast Metadata (MIB/SIB1)</th><th>Private User-Plane Interception</th></tr>
+    <tr><td>United States (ECPA / 18 U.S.C. § 2511)</td><td>Publicly accessible radio broadcast / non-content metadata is generally treated differently from private communications content.</td><td>Unauthorized interception of private electronic communications content is generally prohibited; statutory exceptions apply to authorized testing/providers.</td></tr>
+    <tr><td>EU / EEA (ePrivacy Directive / GDPR)</td><td>Receiving unencrypted RF headers for measurement is distinct from processing personal data; <code>cell_id</code>/<code>TAC</code>/<code>PLMN</code> can reveal location (redact before sharing).</td><td>Interception of communications content without consent or legal authority is prohibited.</td></tr>
+    <tr><td>UK (Investigatory Powers Act 2016 / WTA)</td><td>General radio spectrum measurement is distinct from unlawful interception of private communications.</td><td>Unlawful interception of transmissions without authority is an offense.</td></tr>
+  </table>
+
+  <h2>4. Primary Sources</h2>
+  <ul>
+    <li>3GPP TS 33.401 — <em>3GPP System Architecture Evolution (SAE); Security architecture</em> (key hierarchy, EEA0–EEA3, EIA1–EIA3).</li>
+    <li>3GPP TS 36.211 / TS 36.331 — Physical channels (PSS/SSS/PBCH) and RRC/SIB1 broadcast specifications.</li>
+    <li>18 U.S.C. § 2511 — U.S. Wiretap Act / ECPA (interception of electronic communications).</li>
+    <li>Directive 2002/58/EC (EU ePrivacy Directive) — confidentiality of electronic communications.</li>
+    <li>SharkOS hardware verification — NoModem <code>cell_scan</code> on ESP32-S3 (Band 30 PCI 330 @ 2354.9 MHz).</li>
+  </ul>
+</body>
+</html>

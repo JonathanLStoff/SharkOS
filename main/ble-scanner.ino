@@ -1,31 +1,64 @@
 #include "globals.h"
-class blescanner_AdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks {
-  void onResult(BLEAdvertisedDevice advertisedDevice) override {
+
+int g_bleRssiThreshold = -100;
+
+static String bytesToUpperHex(const uint8_t *buf, size_t len) {
+  if (!buf || len == 0) return "";
+  String out;
+  out.reserve(len * 2);
+  const char hex[] = "0123456789ABCDEF";
+  for (size_t i = 0; i < len; i++) {
+    out += hex[(buf[i] >> 4) & 0x0F];
+    out += hex[buf[i] & 0x0F];
+  }
+  return out;
+}
+
+// v4.0: scan results arrive via a lambda registered with scan.onResult(), not an
+// abstract-class callback. This free function is registered in blescanner_ensure_init().
+static void blescanner_onResult(BLEAdvertisedDevice advertisedDevice) {
+  {
+    int rssi = advertisedDevice.getRSSI();
+    if (rssi < g_bleRssiThreshold) return;
+
+    String addr = advertisedDevice.getAddress().toString();
+    const uint8_t *rawPtr = advertisedDevice.getPayload();
+    size_t rawLen   = advertisedDevice.getPayloadLength();
+    if (rawLen > 62) rawLen = 62;
+    String rawHex = bytesToUpperHex(rawPtr, rawLen);
+
+    // Deduplicate by (address + exact raw AD payload) so pressing multiple buttons
+    // on the SAME connectionless BLE fan remote records each distinct blast!
+    for (size_t i = 0; i < blescanner_devices.size(); i++) {
+      if (blescanner_devices[i].address == addr && blescanner_devices[i].rawHex == rawHex) {
+        blescanner_devices[i].rssi = advertisedDevice.getRSSI();
+        if (advertisedDevice.haveName() && blescanner_devices[i].name == "(no name)") {
+          blescanner_devices[i].name = advertisedDevice.getName();
+        }
+        return;
+      }
+    }
+    if (blescanner_devices.size() >= 36) return;
+
     blescanner_Device dev;
-    
-    dev.name = advertisedDevice.getName().c_str();
-    if (dev.name == "") dev.name = "(no name)";
-    dev.address = advertisedDevice.getAddress().toString().c_str();
+    dev.name = advertisedDevice.getName();
+    if (dev.name.length() == 0) dev.name = "(no name)";
+    dev.address = addr;
     dev.rssi = advertisedDevice.getRSSI();
+    dev.rawHex = rawHex;
+    dev.addrType = advertisedDevice.getAddressType();
 
     if (advertisedDevice.haveManufacturerData()) {
-      String mData = advertisedDevice.getManufacturerData();
-
-      if (mData.length() >= 2) {
-        char buffer[10];
-        sprintf(buffer, "0x%02X%02X", (uint8_t)mData[1], (uint8_t)mData[0]);
-        dev.manufacturer = String(buffer);
-      } else {
-        dev.manufacturer = "unknown";
-      }
+      String mData = advertisedDevice.getManufacturerDataString();
+      dev.manufacturer = bytesToUpperHex((const uint8_t *)mData.c_str(), mData.length());
     } else {
-      dev.manufacturer = "unknown";
+      dev.manufacturer = "";
     }
 
     if (advertisedDevice.haveServiceUUID()) {
-      dev.deviceType = advertisedDevice.getServiceUUID().toString().c_str();
+      dev.deviceType = advertisedDevice.getServiceUUID().toString();
     } else {
-      dev.deviceType = "unknown";
+      dev.deviceType = "";
     }
 
     blescanner_devices.push_back(dev);
@@ -86,34 +119,29 @@ class blescanner_AdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 // Flipper / Android app that issued the scan command). A passive scan is used
 // so the ESP32's own advertising / active GATT link is disturbed as little as
 // possible.
-void blescanner_scan() {
+void blescanner_ensure_init() {
   if (!blescanner_pBLEScan) {
-    blescanner_pBLEScan = BLEDevice::getScan();
-    blescanner_pBLEScan->setAdvertisedDeviceCallbacks(
-        new blescanner_AdvertisedDeviceCallbacks(), /*wantDuplicates=*/false);
+    blescanner_pBLEScan = BLE.getScan();
+    // wantDuplicates=true so multiple button presses from a connectionless BLE
+    // fan/lamp remote during the scan window are all delivered to onResult()!
+    blescanner_pBLEScan.setFilterDuplicates(false);
+    blescanner_pBLEScan.onResult(blescanner_onResult);
   }
+}
 
-  // Passive scan: listen only, never send scan-request packets. This keeps
-  // the radio mostly in RX and coexists better with the active GATT link.
-  blescanner_pBLEScan->setActiveScan(false);
-  blescanner_pBLEScan->setInterval(100);
-  blescanner_pBLEScan->setWindow(80);
+void blescanner_scan() {
+  blescanner_ensure_init();
 
-  Serial.println("blescanner_scan: starting 5s passive scan");
-  // Async form: returns immediately, fires the completion callback after 5s.
-  // onResult populates blescanner_devices as adverts arrive.
-  bool ok = blescanner_pBLEScan->start(
-      5,
-      [](BLEScanResults results) {
-        Serial.printf("blescanner_scan: complete, %d device(s)\n", results.getCount());
-        // Free the BLEScan-internal result list (our findings are already
-        // stored in blescanner_devices via onResult).
-        if (blescanner_pBLEScan) blescanner_pBLEScan->clearResults();
-      },
-      false);
-  if (!ok) {
-    Serial.println("blescanner_scan: start() failed");
-  }
+  blescanner_pBLEScan.setActiveScan(false);
+  blescanner_pBLEScan.setInterval(60);
+  blescanner_pBLEScan.setWindow(55);
+  blescanner_pBLEScan.onComplete([](BLEScan::Results results) {
+    Serial.printf("blescanner_scan: complete, %u unique blast(s)\n", (unsigned)blescanner_devices.size());
+    if (blescanner_pBLEScan) blescanner_pBLEScan.clearResults();
+  });
+
+  Serial.println("blescanner_scan: starting 2s passive blast/adv scan");
+  blescanner_pBLEScan.start(2000);   // v4: duration in ms, non-blocking
 }
 
 

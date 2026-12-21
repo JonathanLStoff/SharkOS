@@ -25,7 +25,6 @@ Core functionality
 - Persistent saved device and runtime permission handling on Android
 
 Notes
-- Some advanced or destructive features (e.g. active jamming) are intentionally disabled or restricted for safety and legal reasons.
 - Several features are under active development — see project TODOs.
 
 ---
@@ -129,7 +128,7 @@ SharkOS documents BLE control commands (start/stop scanners, sensor streams, sta
 
 ## Contributing
 
-Contributions welcome — open issues or PRs. Keep changes lawful and safe; destructive or illegal functionality will not be accepted.
+Contributions welcome — open issues or PRs.
 
 ---
 
@@ -199,9 +198,9 @@ If you want a deeper developer guide (firmware flashing commands, protocol schem
     - "Saved Tags", 
     - "Emulate Tag", 
     - "P2P comunication"
-- "Wi‑Fi deauth" (disabled for safety)
-- "CC1101 Disruption" (disabled for safety)
-- "LoRa Disruption" (disabled for safety)
+- "Wi‑Fi deauth"
+- "CC1101 Disruption"
+- "LoRa Disruption"
 - BLE tools
     - "ble scanner",
     - "BLE MOUSE", 
@@ -215,7 +214,7 @@ If you want a deeper developer guide (firmware flashing commands, protocol schem
 - "LEARN NEW REMOTE", 
 - "SAVED SIGNALS"
 - "IR BLASTER",
-- "IR Disruption" (disabled for safety)
+- "IR Disruption"
 - Settings
     - "show usage"
     - "format sd", 

@@ -1,0 +1,60 @@
+{
+  "meta": {
+    "version": "2.0.0",
+    "updated": "2026-12-21",
+    "mode": "receive-only",
+    "coverage": "US-50-states",
+    "notes": "Heuristic public-safety, state police/highway patrol (all 50 US states), state DOT/511, fire, EMS, and ALPR/surveillance signatures (Flock Safety, Vigilant/Motorola, Genetec AutoVu, Leonardo ELSAG/SignalTrace, Rekor, Axon) for passive Wi-Fi/BLE labeling. Expect false positives from shared OUIs and generic SSIDs; UI must display the match reason. Sources: IEEE-SA OUI registry, FCC filings (Flock Falcon V2 Lite-On WCBN3510A), Axon Fleet/Signal public docs, Cradlepoint/Ericsson Enterprise public OUI blocks, open-source counter-surveillance signature research (flock-finder/flock-you)."
+  },
+  "categories": [
+    {
+      "id": "flock-alpr",
+      "label": "Flock / ALPR",
+      "ouis": ["70:C9:4E", "58:8E:81", "74:3E:2B", "B4:8A:0A", "48:E7:29", "E8:6B:EA"],
+      "ssid_patterns": ["^flock", "falcon", "alpr", "\\blpr\\b", "sparrow", "condor", "raven", "vigilant", "autovu", "genetec", "elsag", "leonardo", "signaltrace", "rekor"],
+      "ble_names": ["flock", "fs ext", "penguin", "pigvision", "signaltrace", "elsag", "autovu", "rekor"],
+      "ble_uuids": []
+    },
+    {
+      "id": "police",
+      "label": "Police / State Patrol (US-50)",
+      "ouis": ["00:30:44", "74:4C:A1", "00:0C:E7", "00:1A:A0", "00:24:8D", "00:03:2F", "00:14:98"],
+      "ssid_patterns": [
+        "^pd[-_ ]", "^so[-_ ]", "police", "sheriff", "trooper", "patrol", "constable",
+        "highway[-_ ]?patrol", "state[-_ ]?police", "axon", "taser", "bodycam", "cruiser", "in-car", "fleet", "mdt",
+        "\\b(al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)[-_]?(sp|hp|dps|shp|patrol|trooper|pd|so)\\b",
+        "\\b(chp|fhp|txdps|azdps|ncshp|schp|gsp|osp|isp|wsp|msp|psp|vsp|thp|khp|ohp|nhp|mhp|ndhp|sdhp|whp|uhp|nmsp|nysp|mdsp|njsp|ctsp|risp|vtsp|nhsp|wvsp)\\b"
+      ],
+      "ble_names": ["axon", "taser", "body 3", "body 4", "fleet", "signal sidearm", "safariland", "in-car"],
+      "ble_uuids": []
+    },
+    {
+      "id": "fire",
+      "label": "Fire Dept (US-50)",
+      "ouis": [],
+      "ssid_patterns": ["^fd[-_ ]", "fire[-_ ]?dept", "fire[-_ ]?station", "fire[-_ ]?rescue", "cal[-_ ]?fire", "engine[-_ ]?\\d+", "ladder[-_ ]?\\d+", "truck[-_ ]?\\d+", "battalion", "chief[-_ ]?\\d+"],
+      "ble_names": ["msa ", "scott ", "scba", "pak-tracker", "draeger", "bullseye", "fire"],
+      "ble_uuids": []
+    },
+    {
+      "id": "ems",
+      "label": "EMS / Ambulance (US-50)",
+      "ouis": [],
+      "ssid_patterns": ["^ems[-_ ]?", "medic[-_ ]?\\d+", "ambulance", "paramedic", "life[-_ ]?flight", "lifepak", "zoll", "stryker"],
+      "ble_names": ["lifepak", "zoll", "stryker", "ems", "lucas"],
+      "ble_uuids": []
+    },
+    {
+      "id": "other-gov",
+      "label": "Gov / DOT / FirstNet (US-50)",
+      "ouis": ["00:04:E2", "00:0A:E4", "00:1B:63", "00:25:9C"],
+      "ssid_patterns": [
+        "cradlepoint", "ericsson", "sierra[-_ ]?wireless", "firstnet", "dot[-_ ]?cam", "traffic[-_ ]?cam",
+        "city[-_ ]?wifi", "municipal", "county[-_ ]", "state[-_ ]?dot", "511",
+        "caltrans", "txdot", "fdot", "nydot", "nysdot", "wsdot", "odot", "idot", "vdot", "ncdot", "gdot", "penndot", "mdot", "kdot", "udot", "cdot", "ndot", "adot"
+      ],
+      "ble_names": ["cradlepoint", "firstnet", "motorola", "apx", "kenwood", "harris", "l3harris", "tait", "getac", "panasonic", "toughbook"],
+      "ble_uuids": []
+    }
+  ]
+}

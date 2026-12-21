@@ -6,7 +6,7 @@
 #include <ArduinoJson.h>
 #include "transceivers.h"
 
-extern BLECharacteristic *pStatusChar;
+extern BLECharacteristic pStatusChar;
 // extern CC1101 cc1101;
 // extern CC1101 cc1101_2;
 extern ELECHOUSE_CC1101 cc1101_driver_1;
@@ -27,14 +27,37 @@ String sniffer_modulation_two = "2-FSK";
 bool  sniffer_use_lora = false;
 
 void notifyStatus(const char *s) {
-  if (pStatusChar) {
-    // Use std::string for BLECharacteristic::setValue overload
-    pStatusChar->setValue(String(s));
-    pStatusChar->notify();
+  if (!s) return;
+  size_t totalLen = strlen(s);
+  if (pStatusChar && anyConnected) {
+    // Keep every BLE GATT notification <= 180 bytes so phones negotiating
+    // MTU 256 (253B max) or MTU 185 never truncate JSON responses.
+    const size_t kMaxSingle = 180;
+    if (totalLen <= kMaxSingle) {
+      pStatusChar.setValue((uint8_t *)s, totalLen);
+      pStatusChar.notify();
+    } else {
+      const size_t kSlice = 155;
+      size_t chunks = (totalLen + kSlice - 1) / kSlice;
+      for (size_t i = 0; i < chunks; i++) {
+        size_t off = i * kSlice;
+        size_t n = (totalLen - off > kSlice) ? kSlice : (totalLen - off);
+        String pkt;
+        pkt.reserve(16 + n);
+        pkt += "CHK:";
+        pkt += String(i);
+        pkt += "/";
+        pkt += String(chunks);
+        pkt += ":";
+        for (size_t k = 0; k < n; k++) pkt += s[off + k];
+        pStatusChar.setValue((uint8_t *)pkt.c_str(), pkt.length());
+        pStatusChar.notify();
+        delay(25);
+      }
+    }
   }
-  // Mirror to the WiFi control client when that transport is active (no-op
-  // otherwise), so scan/emulate results reach the Flipper over WiFi too.
   wifiCtrlSend(s);
+  flipperBleSend(s);
 }
 
 void cc1101Read() {
@@ -201,6 +224,10 @@ static bool tryLoopback(const char *msg, int dwell_ms) {
 // Returns a JSON string for BLE response and sets *overall to pass/fail.
 String performCc1101TestDetailed() {
   Serial.println("[SubGhzTest] ---- Radio loopback test START ----");
+  digitalWrite(PN532SS_PIN, HIGH);
+  digitalWrite(CSN1_PIN, HIGH);
+  digitalWrite(LORA_NSS, HIGH);
+  delay(2);
 
   bool spi1_ok = cc1101_driver_1.getCC1101();
   bool spi2_ok = cc1101_driver_2.getCC1101();
@@ -267,6 +294,8 @@ String performCc1101TestDetailed() {
   cc1101_driver_1.SpiStrobe(CC1101_SRES);
   cc1101_driver_2.SpiStrobe(CC1101_SRES);
   delay(10);  // SRES needs ~1ms, give extra margin
+  cc1101_driver_1.RegConfigSettings();
+  cc1101_driver_2.RegConfigSettings();
   // Full reset to known state for FSK
   cc1101_driver_1.setCCMode(true);
   cc1101_driver_2.setCCMode(true);
@@ -317,6 +346,8 @@ String performCc1101TestDetailed() {
   cc1101_driver_1.SpiStrobe(CC1101_SRES);
   cc1101_driver_2.SpiStrobe(CC1101_SRES);
   delay(10);
+  cc1101_driver_1.RegConfigSettings();
+  cc1101_driver_2.RegConfigSettings();
   cc1101_driver_1.setCCMode(true);  // resets to ~100 kbaud
   cc1101_driver_2.setCCMode(true);
   cc1101_driver_1.setPacketLength(61);
@@ -351,6 +382,8 @@ String performCc1101TestDetailed() {
   cc1101_driver_1.SpiStrobe(CC1101_SRES);
   cc1101_driver_2.SpiStrobe(CC1101_SRES);
   delay(10);
+  cc1101_driver_1.RegConfigSettings();
+  cc1101_driver_2.RegConfigSettings();
   cc1101_driver_1.setCCMode(true);
   cc1101_driver_2.setCCMode(true);
   cc1101_driver_1.setPacketLength(61);
@@ -376,33 +409,39 @@ String performCc1101TestDetailed() {
   // ---- Test 4: LoRa TX verification (single module, no loopback) ----
   Serial.println("[SubGhzTest] --- Test4: LoRa TX verify ---");
   bool test_lora = false;
-  {
+  extern bool radioOk_lora;
+  if (radioOk_lora) {
     // Put CC1101 radios to IDLE so they don't interfere with shared SPI lines
     cc1101_driver_1.SpiStrobe(CC1101_SIDLE);
     cc1101_driver_2.SpiStrobe(CC1101_SIDLE);
     digitalWrite(CC1101_2_CS, HIGH);  // ensure CC1101 #2 CS is de-asserted
     delay(10);
 
-    int16_t loraState = lora.begin(915.0);
+    int16_t loraState = loraSmartBegin(915.0f);
     if (loraState == RADIOLIB_ERR_NONE) {
-      Serial.println("[SubGhzTest] LoRa begin(915.0) OK");
-      // Attempt to transmit a test packet — transmit() blocks until TX_DONE
-      // or timeout. Return code RADIOLIB_ERR_NONE means the LLCC68 reported
-      // DIO0 TX_DONE, confirming the radio accepted and transmitted the packet.
+      Serial.println("[SubGhzTest] LoRa begin OK");
+      lora.clearIrqFlags(RADIOLIB_SX126X_IRQ_ALL);
       byte testPayload[] = { 'L','O','R','A','_','T','E','S','T' };
-      int16_t txState = lora.transmit(testPayload, sizeof(testPayload));
+      int16_t txState = lora.startTransmit(testPayload, sizeof(testPayload));
       if (txState == RADIOLIB_ERR_NONE) {
-        Serial.println("[SubGhzTest] LoRa transmit OK (TX_DONE confirmed)");
-        test_lora = true;
-      } else {
-        Serial.printf("[SubGhzTest] LoRa transmit FAIL (state=%d)\n", txState);
+        unsigned long t0 = millis();
+        while (millis() - t0 < 900) {
+          uint32_t irq = lora.getIrqFlags();
+          if (irq != 0xFFFF && (irq & RADIOLIB_SX126X_IRQ_TX_DONE)) { test_lora = true; break; }
+          delay(5);
+        }
+        lora.finishTransmit();
       }
+      Serial.printf("[SubGhzTest] LoRa TX_DONE=%s\n", test_lora ? "YES" : "NO");
       lora.standby();
     } else {
       Serial.printf("[SubGhzTest] LoRa begin FAIL (state=%d)\n", loraState);
     }
+    digitalWrite(LORA_NSS, HIGH);
+  } else {
+    Serial.println("[SubGhzTest] LoRa not connected — skipped");
   }
-  Serial.printf("[SubGhzTest] Test4 (LoRa TX):    %s\n", test_lora ? "PASS" : "FAIL");
+  Serial.printf("[SubGhzTest] Test4 (LoRa TX):    %s\n", radioOk_lora ? (test_lora ? "PASS" : "FAIL") : "NC");
 
   // ---- Summary ----
   bool overall = test1 || test2 || test3;
@@ -411,11 +450,19 @@ String performCc1101TestDetailed() {
   Serial.printf("[SubGhzTest]   2-FSK  9.6kbaud:  %s\n", test1 ? "PASS" : "FAIL");
   Serial.printf("[SubGhzTest]   2-FSK 100kbaud:   %s\n", test2 ? "PASS" : "FAIL");
   Serial.printf("[SubGhzTest]   ASK    9.6kbaud:  %s\n", test3 ? "PASS" : "FAIL");
-  Serial.printf("[SubGhzTest]   LoRa TX:          %s\n", test_lora ? "PASS" : "FAIL");
+  Serial.printf("[SubGhzTest]   LoRa TX:          %s\n", radioOk_lora ? (test_lora ? "PASS" : "FAIL") : "NC");
   Serial.printf("[SubGhzTest] Final: %s\n", overall ? "PASS" : "FAIL");
   Serial.println("[SubGhzTest] ---- Radio loopback test END ----");
 
   // Restore default ASK modulation for normal operation
+  cc1101_driver_1.SpiStrobe(CC1101_SIDLE);
+  cc1101_driver_2.SpiStrobe(CC1101_SIDLE);
+  cc1101_driver_1.SpiStrobe(CC1101_SFRX);
+  cc1101_driver_2.SpiStrobe(CC1101_SFRX);
+  cc1101_driver_1.SpiStrobe(CC1101_SFTX);
+  cc1101_driver_2.SpiStrobe(CC1101_SFTX);
+  cc1101_driver_1.RegConfigSettings();
+  cc1101_driver_2.RegConfigSettings();
   cc1101_driver_1.setCCMode(true);
   cc1101_driver_2.setCCMode(true);
   cc1101_driver_1.setPacketLength(61);
@@ -426,6 +473,8 @@ String performCc1101TestDetailed() {
   cc1101_driver_2.setModulation(2);
   cc1101_driver_1.setMHZ(433.92);
   cc1101_driver_2.setMHZ(433.92);
+  cc1101_driver_1.SpiStrobe(CC1101_SIDLE);
+  cc1101_driver_2.SpiStrobe(CC1101_SIDLE);
 
   // Build JSON BLE response (starts with '{' so Kotlin forwards as JSON)
   JsonDocument doc;
@@ -436,7 +485,7 @@ String performCc1101TestDetailed() {
   doc["fsk_slow"] = test1 ? "pass" : "fail";
   doc["fsk_fast"] = test2 ? "pass" : "fail";
   doc["ask_slow"] = test3 ? "pass" : "fail";
-  doc["lora"] = test_lora ? "pass" : "fail";
+  doc["lora"] = radioOk_lora ? (test_lora ? "pass" : "fail") : "nc";
   String r;
   serializeJson(doc, r);
   return r;
@@ -491,6 +540,37 @@ static int tryReadFifo(ELECHOUSE_CC1101 &drv, uint8_t *buf, int bufLen) {
     return 1;
   }
   return 0;
+}
+
+// Capture raw OOK microsecond pulse widths (+HIGH / -LOW) via GDO0 async mode
+static int captureRawPulseTimings(ELECHOUSE_CC1101 &drv, int gdo0pin, int *outTimings, int maxEdges) {
+  if (!outTimings || maxEdges <= 0) return 0;
+  drv.SpiStrobe(CC1101_SIDLE);
+  drv.SpiWriteReg(0x00, 0x0D); // IOCFG0 = 0x0D (async serial OOK demodulated data)
+  drv.SpiWriteReg(0x08, 0x32); // PKTCTRL0 = 0x32 (async serial mode)
+  pinMode(gdo0pin, INPUT);
+  drv.SetRx();
+
+  int edges = 0;
+  int cur = digitalRead(gdo0pin);
+  unsigned long edgeStart = micros();
+  unsigned long capStart = edgeStart;
+  while ((micros() - capStart) < 22000UL && edges < maxEdges) {
+    int nxt = digitalRead(gdo0pin);
+    if (nxt != cur) {
+      unsigned long nowUs = micros();
+      long dur = (long)(nowUs - edgeStart);
+      if (dur >= 80 && dur <= 20000) {
+        outTimings[edges++] = cur ? (int)dur : -(int)dur;
+      }
+      cur = nxt;
+      edgeStart = nowUs;
+    }
+  }
+  drv.SpiStrobe(CC1101_SIDLE);
+  drv.RegConfigSettings();
+  drv.SpiWriteReg(0x00, 0x06); // restore default sync/packet GDO0
+  return edges;
 }
 
 static void cc1101SnifferSweep(ELECHOUSE_CC1101 &drv, int gdo0pin, RadioModule moduleId,
@@ -563,6 +643,13 @@ static void cc1101SnifferSweep(ELECHOUSE_CC1101 &drv, int gdo0pin, RadioModule m
       applySnifferMod(drv, startMod);
     }
 
+    int rawTimings[20];
+    int timingCount = 0;
+    if (pktLen == 0 && (strcmp(usedMod, "OOK") == 0 || isAuto)) {
+      timingCount = captureRawPulseTimings(drv, gdo0pin, rawTimings, 20);
+      applySnifferMod(drv, startMod);
+    }
+
     // Report the detection (even if pktLen==0 — RSSI hit is still useful)
     JsonDocument doc;
     JsonObject sp = doc["sniffer_packet"].to<JsonObject>();
@@ -579,6 +666,10 @@ static void cc1101SnifferSweep(ELECHOUSE_CC1101 &drv, int gdo0pin, RadioModule m
       sp["data"] = hex;
     } else {
       sp["data"] = "";
+    }
+    if (timingCount > 0) {
+      JsonArray tArr = sp["timings"].to<JsonArray>();
+      for (int ti = 0; ti < timingCount; ti++) tArr.add(rawTimings[ti]);
     }
     String s; serializeJson(doc, s);
     notifyStatus(s.c_str());
@@ -602,6 +693,82 @@ void cc1101SnifferRead() {
 
   cc1101SnifferSweep(cc1101_driver_1, CC1101_1_GDO0, CC1101_1, mod1, allowAuto1);
   cc1101SnifferSweep(cc1101_driver_2, CC1101_2_GDO0, CC1101_2, mod2, allowAuto2);
+}
+
+// Frequency Analyzer + Auto-Lock:
+// Radio 1 sweeps key ISM center frequencies; when RSSI >= threshDbm,
+// Radio 2 locks on and captures FIFO bytes + GDO0 pulse timings.
+void subghzAutolockStep(int threshDbm) {
+  static const float ismFreqs[] = {
+    315.00f, 315.02f, 345.00f, 390.00f, 418.00f,
+    433.42f, 433.92f, 868.30f, 915.00f, 915.50f
+  };
+  static const int ismCount = sizeof(ismFreqs) / sizeof(ismFreqs[0]);
+
+  cc1101_driver_1.setCCMode(true);
+  applySnifferMod(cc1101_driver_1, "OOK");
+  float bestFreq = 433.92f;
+  int bestRssi = -128;
+  for (int i = 0; i < ismCount; i++) {
+    float f = ismFreqs[i];
+    cc1101_driver_1.setMHZ(f);
+    cc1101_driver_1.SpiStrobe(CC1101_SIDLE);
+    cc1101_driver_1.SpiStrobe(CC1101_SFRX);
+    cc1101_driver_1.SetRx();
+    delayMicroseconds(650);
+    int r = cc1101_driver_1.getRssi();
+    cc1101_driver_1.SpiStrobe(CC1101_SIDLE);
+    if (r > bestRssi) {
+      bestRssi = r;
+      bestFreq = f;
+    }
+  }
+
+  JsonDocument doc;
+  JsonObject al = doc["autolock"].to<JsonObject>();
+  al["freq"] = bestFreq;
+  al["rssi"] = bestRssi;
+  al["ts"] = millis();
+
+  if (bestRssi >= threshDbm) {
+    al["locked"] = true;
+    cc1101_driver_2.setCCMode(true);
+    cc1101_driver_2.setGDO0(CC1101_2_GDO0);
+    applySnifferMod(cc1101_driver_2, "OOK");
+    cc1101_driver_2.setMHZ(bestFreq);
+    cc1101_driver_2.SpiStrobe(CC1101_SIDLE);
+    cc1101_driver_2.SpiStrobe(CC1101_SFRX);
+    cc1101_driver_2.SetRx();
+    delay(12);
+    uint8_t pkt[64];
+    int pktLen = tryReadFifo(cc1101_driver_2, pkt, sizeof(pkt));
+    cc1101_driver_2.SpiStrobe(CC1101_SIDLE);
+    cc1101_driver_2.SpiStrobe(CC1101_SFRX);
+    if (pktLen > 0) {
+      char hex[129];
+      for (int i = 0; i < pktLen && i < 64; i++) sprintf(hex + i * 2, "%02X", pkt[i]);
+      hex[pktLen * 2] = '\0';
+      al["mod"] = "FIFO";
+      al["data"] = hex;
+      al["len"] = pktLen;
+    } else {
+      int timings[24];
+      int tc = captureRawPulseTimings(cc1101_driver_2, CC1101_2_GDO0, timings, 24);
+      al["mod"] = "OOK";
+      al["data"] = "";
+      al["len"] = tc;
+      if (tc > 0) {
+        JsonArray tArr = al["timings"].to<JsonArray>();
+        for (int ti = 0; ti < tc; ti++) tArr.add(timings[ti]);
+      }
+    }
+  } else {
+    al["locked"] = false;
+  }
+
+  String out;
+  serializeJson(doc, out);
+  notifyStatus(out.c_str());
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -629,20 +796,34 @@ void loraSnifferRead() {
     int rssi = (int)rssiF;
 
     if (rssi >= sniffer_rssi_threshold) {
-      // Try to read available data
       uint8_t buf[128];
       size_t rxLen = 0;
-      int16_t state = lora.readData(buf, sizeof(buf));
-      if (state == RADIOLIB_ERR_NONE) {
-        rxLen = lora.getPacketLength();
-        if (rxLen > sizeof(buf)) rxLen = sizeof(buf);
+      const char *netName = "Private(0x12)";
+      static const uint8_t syncWords[3] = { 0x12, 0x34, 0x2B };
+      static const char* const netNames[3] = { "Private", "LoRaWAN", "Meshtastic" };
+      for (int swIdx = 0; swIdx < 3 && rxLen == 0; swIdx++) {
+        if (swIdx > 0) {
+          lora.setSyncWord(syncWords[swIdx]);
+          lora.startReceive();
+          delay(14);
+        }
+        int16_t state = lora.readData(buf, sizeof(buf));
+        if (state == RADIOLIB_ERR_NONE) {
+          rxLen = lora.getPacketLength();
+          if (rxLen > sizeof(buf)) rxLen = sizeof(buf);
+          netName = netNames[swIdx];
+        }
       }
+      lora.setSyncWord(0x12);
+      float snrF = lora.getSNR();
 
       JsonDocument doc;
       JsonObject sp = doc["sniffer_packet"].to<JsonObject>();
       sp["freq"] = f;
       sp["rssi"] = rssi;
-      sp["mod"] = "LoRa";
+      sp["snr"]  = snrF;
+      sp["mod"]  = "LoRa";
+      sp["net"]  = netName;
       sp["module"] = (int)LORA;
       sp["ts"] = millis();
       sp["len"] = (int)rxLen;
@@ -695,8 +876,8 @@ void handleOngoingTasks() {
     // String json;
     // serializeJson(doc, json);
     // if (pStatusChar) {
-    //   pStatusChar->setValue(json);
-    //   pStatusChar->notify();
+    //   pStatusChar.setValue(json);
+    //   pStatusChar.notify();
     // }
     // Serial.println("Sent scan results: " + json);
   }
@@ -719,8 +900,8 @@ void handleOngoingTasks() {
       String json;
       serializeJson(doc, json);
       if (pStatusChar) {
-        pStatusChar->setValue(json);
-        pStatusChar->notify();
+        pStatusChar.setValue(json);
+        pStatusChar.notify();
       }
       Serial.println("Sent NFC data: " + json);
       readingNfc = false; // Stop after one read

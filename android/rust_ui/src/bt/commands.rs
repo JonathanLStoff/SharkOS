@@ -172,11 +172,71 @@ fn make_bt_command_map() -> HashMap<String, String> {
     // Cell / cellular scan (if device supports it) — keep generic
     m.insert(
         "cell.scan.start".into(),
-        "Start cellular scan / cell-info polling. Params: { duration_seconds: int (optional), frequency_bands: array (optional) }".into(),
+        "Start on-device NoModem LTE SDR cell scan. Params: { scope: 'single'|'selected'|'all', bands: [int], window_s: int (5-120, default 30), cycle: bool (default false), gap_s: int (0-600, default 0) }".into(),
     );
     m.insert(
         "cell.scan.stop".into(),
-        "Stop cellular scanning. No params.".into(),
+        "Stop LTE SDR cell scan cycle at the end of the current window. No params.".into(),
+    );
+    m.insert(
+        "cell.scan.config".into(),
+        "Persist default LTE SDR cell scan settings in NVS. Params: { scope: 'single'|'selected'|'all', bands: [int], window_s: int }".into(),
+    );
+    m.insert(
+        "cell.scan.status".into(),
+        "Query LTE SDR cell scan phase, buffered cell count, last scan epoch, and crystal correction. No params.".into(),
+    );
+    m.insert(
+        "cell.uplink.scan".into(),
+        "Sweep an LTE uplink band (2, 7, 25, or 30) via raw I/Q RMS power to detect nearby uplink bursts. Params: { band: int (default 30) }".into(),
+    );
+    m.insert(
+        "cell.selftest".into(),
+        "Run NoModem synthetic LTE cell-search self-test (30 cells + 10 noise bursts) on core 1 through the radio arbiter. No params.".into(),
+    );
+    m.insert(
+        "cell.xtal.get".into(),
+        "Read stored board crystal frequency correction (ppb) from NVS. No params.".into(),
+    );
+    m.insert(
+        "cell.lock.start".into(),
+        "Start bounded LTE cell signal meter on a target frequency. Params: { mhz: float, pci: int (optional), window_s: int (default 20) }".into(),
+    );
+    m.insert(
+        "cell.lock.stop".into(),
+        "Stop active LTE signal meter at the end of the current burst. No params.".into(),
+    );
+    m.insert(
+        "spectrum.start".into(),
+        "Run raw SDR power-vs-frequency sweep (relative dBFS) through the radio arbiter. Params: { f_start: int (default 2400), f_stop: int (default 2484), step: int (default 4) }".into(),
+    );
+    m.insert(
+        "spectrum.stop".into(),
+        "Stop active SDR spectrum sweep. No params.".into(),
+    );
+    m.insert(
+        "tx.power.set".into(),
+        "Set and persist TX power for a radio. Params: { radio: 'cc1101_1'|'cc1101_2'|'lora'|'wifi'|'ble'|'nrf24', value: int }".into(),
+    );
+    m.insert(
+        "tx.power.get".into(),
+        "Get persisted TX power levels for all radios. No params.".into(),
+    );
+    m.insert(
+        "coax.beacon.start".into(),
+        "Start coax beacon transmit mode. Params: optional config.".into(),
+    );
+    m.insert(
+        "coax.beacon.stop".into(),
+        "Stop coax beacon transmit mode. No params.".into(),
+    );
+    m.insert(
+        "coax.beacon.config".into(),
+        "Configure coax beacon parameters.".into(),
+    );
+    m.insert(
+        "coax.beacon.status".into(),
+        "Query coax beacon status. No params.".into(),
     );
 
     // SD / filesystem info and listings (based on files-menu.ino / sd-info.ino)
@@ -224,6 +284,54 @@ fn make_bt_command_map() -> HashMap<String, String> {
         "wifi.mqtt.config".into(),
         "Push WiFi + MQTT broker credentials to the ESP32. Params: { ssid, wifi_password, mqtt_host, mqtt_port, mqtt_username, mqtt_password }".into(),
     );
+    m.insert("diag.run".into(), "Run full real-world hardware diagnostics.".into());
+    m.insert("diag.get".into(), "Return cached boot diagnostics JSON.".into());
+    m.insert("sys.info".into(), "Return heap, PSRAM, flash, chip, and uptime telemetry.".into());
+    m.insert("sys.restart".into(), "Reboot the ESP32-S3 cleanly.".into());
+    m.insert("sys.stop".into(), "Stop any active background scan, spoofer, or generator.".into());
+    m.insert("ir.send".into(), "Transmit an IR frame. Params: { proto, addr, cmd }".into());
+    m.insert("ir.universal".into(), "Send universal TV power/mute/volume IR preset. Params: { preset }".into());
+    m.insert("nfc.write".into(), "Write text/hex payload to NTAG/MIFARE tag. Params: { text }".into());
+    m.insert("wave.start".into(), "Start PWM/tone signal generator on WAVE_OUT_PIN. Params: { freq_hz }".into());
+    m.insert("wave.stop".into(), "Stop signal generator output.".into());
+    m.insert("gpio.read".into(), "Read GPIO/button pin states.".into());
+    m.insert("ble.emulate.start".into(), "Start BLE device advertisement emulation.".into());
+    m.insert("ble.emulate.stop".into(), "Stop BLE emulation and restore SharkOS advertisement.".into());
+    m.insert("ble.blast".into(), "Transmit raw connectionless BLE advertisement blast (e.g. fan/light remote).".into());
+    m.insert("jammer.detect.start".into(), "Start continuous multi-band RF & optical jammer/sweep detector.".into());
+    m.insert("jammer.detect.stop".into(), "Stop continuous jammer detector.".into());
+    m.insert("jammer.detect.once".into(), "Run single-pass multi-band jammer/sweep check.".into());
+    m.insert("ble.gatt.explore".into(), "Connect to target BLE MAC and list GATT services/characteristics.".into());
+    m.insert("hid.script".into(), "Run USB/BLE HID macro or DuckyScript.".into());
+    m.insert("nfc.emulate".into(), "Emulate ISO14443A UID using PN532 target mode.".into());
+    m.insert("nfc.p2p".into(), "Send/receive PN532 NFC P2P DEP message.".into());
+    m.insert("dht.read".into(), "Read DHT11 temperature & humidity on configured GPIO.".into());
+    m.insert("gps.read".into(), "Read NMEA GPS fix/lat/lon/alt over UART1.".into());
+    m.insert("gpio.monitor.start".into(), "Start live GPIO button/pin edge monitor.".into());
+    m.insert("gpio.monitor.stop".into(), "Stop live GPIO button monitor.".into());
+    m.insert("files.write".into(), "Write text file to ESP32 storage.".into());
+    m.insert("files.read".into(), "Read text file from ESP32 storage.".into());
+    m.insert("files.rename".into(), "Rename file on ESP32 storage.".into());
+    m.insert("files.delete".into(), "Delete file on ESP32 storage.".into());
+    m.insert("sd.format".into(), "Format storage partition (requires confirm:true).".into());
+    m.insert("sd.flash".into(), "Flash .bin firmware from storage via OTA Update (requires confirm:true).".into());
+    m.insert("pair.set".into(), "Authenticate BLE session with 4-digit PIN. Params: { pin }".into());
+    m.insert("subghz.set.mod.one".into(), "Set Radio 1 modulation. Params: { modulation }".into());
+    m.insert("subghz.set.mod.two".into(), "Set Radio 2 modulation. Params: { modulation }".into());
+    m.insert("subghz.set.top.freq".into(), "Set top sweep frequency MHz. Params: { frequency }".into());
+    m.insert("subghz.set.bot.freq".into(), "Set bottom sweep frequency MHz. Params: { frequency }".into());
+    m.insert("wifi.beacon.send".into(), "Transmit IEEE 802.11 custom SSID test beacon frame.".into());
+    m.insert("wifi.spoofer.start".into(), "Start periodic Wi-Fi SSID beacon broadcaster.".into());
+    m.insert("wifi.spoofer.stop".into(), "Stop periodic Wi-Fi SSID beacon broadcaster.".into());
+    m.insert("flipper.connect".into(), "Connect ESP32 BLE Central to Flipper Zero SharkFAP app.".into());
+    m.insert("flipper.disconnect".into(), "Disconnect Flipper Zero SharkFAP BLE link.".into());
+    m.insert("subghz.autolock.start".into(), "Start Auto-Lock frequency analyzer & signal capture.".into());
+    m.insert("subghz.autolock.stop".into(), "Stop Auto-Lock frequency analyzer.".into());
+    m.insert("nfc.dump".into(), "Dump MIFARE/NTAG sectors/pages and EMV contactless PPSE/AID.".into());
+    m.insert("nfc.ndef.write".into(), "Write Text, URL, Wi-Fi, or vCard NDEF TLV record to NTAG.".into());
+    m.insert("nfc.reader.detect".into(), "Probe for nearby 13.56 MHz NFC reader field & APDUs.".into());
+    m.insert("ble.track.start".into(), "Start live RSSI Geiger/Radar tracker for target BLE MAC.".into());
+    m.insert("ble.track.stop".into(), "Stop BLE RSSI Geiger/Radar tracker.".into());
 
     m
 }

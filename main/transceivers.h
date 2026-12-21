@@ -63,28 +63,48 @@ public:
     }
 
     // -------- Apply to CC1101 --------
+    digitalWrite(PN532SS_PIN, HIGH);
+    digitalWrite(CSN1_PIN, HIGH);
+    digitalWrite(LORA_NSS, HIGH);
     dev->SpiStrobe(CC1101_SIDLE); // Enter IDLE state
+    dev->RegConfigSettings();
     
     switch (modulation) {
-      case MOD_OOK: // ASK/OOK
+      case MOD_OOK: // ASK/OOK (TI DN022 AGC settings so RSSI does not stick at -78 dBm)
         dev->setModulation(2); 
         dev->setDRate(4.8); 
         dev->setDeviation(0.0);
+        dev->setRxBW(203.125f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x03);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x00);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
         break;
       case MOD_2FSK:
         dev->setModulation(0); // 2-FSK
         dev->setDRate(4.8);
         dev->setDeviation(5.0);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
         break;
       case MOD_GFSK:
         dev->setModulation(1); // GFSK
         dev->setDRate(4.8);
         dev->setDeviation(5.0);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
         break;
       case MOD_MSK:
         dev->setModulation(4); // MSK
         dev->setDRate(4.8);
         dev->setDeviation(2.4);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
         break;
       default:
         break;
@@ -104,16 +124,47 @@ public:
     if (high < low) { float t = low; low = high; high = t; }
 
     float stepMHz = 0.20f;
-    if (modulation == MOD_OOK || modulation == MOD_ASK) stepMHz = 0.10f;
+    if (modulation == MOD_OOK || modulation == MOD_ASK) stepMHz = 0.20f;
 
     extern bool scanningRadio;
 
+    digitalWrite(PN532SS_PIN, HIGH);
+    digitalWrite(CSN1_PIN, HIGH);
+    digitalWrite(LORA_NSS, HIGH);
+    dev->SpiStrobe(CC1101_SIDLE);
+    dev->RegConfigSettings();
     switch (modulation) {
-      case MOD_OOK: case MOD_ASK: dev->setModulation(2); break;
-      case MOD_2FSK:              dev->setModulation(0); break;
-      case MOD_GFSK:              dev->setModulation(1); break;
-      case MOD_MSK:               dev->setModulation(4); break;
-      default:                    dev->setModulation(0); break;
+      case MOD_OOK: case MOD_ASK:
+        dev->setModulation(2);
+        dev->setRxBW(203.125f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x03);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x00);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
+        break;
+      case MOD_2FSK:
+        dev->setModulation(0);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
+        break;
+      case MOD_GFSK:
+        dev->setModulation(1);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
+        break;
+      case MOD_MSK:
+        dev->setModulation(4);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
+        break;
+      default:
+        dev->setModulation(0);
+        break;
     }
 
     // ── Diagnostic header: verify SPI is alive before sweeping ──
@@ -208,27 +259,47 @@ public:
       return;
     }
 
+    digitalWrite(PN532SS_PIN, HIGH);
+    digitalWrite(CSN1_PIN, HIGH);
+    digitalWrite(LORA_NSS, HIGH);
     dev->SpiStrobe(CC1101_SIDLE);
+    dev->RegConfigSettings();
     switch (modulation) {
       case MOD_OOK:
         dev->setModulation(2);
         dev->setDRate(4.8);
         dev->setDeviation(0.0);
+        dev->setRxBW(203.125f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x03);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x00);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
         break;
       case MOD_2FSK:
         dev->setModulation(0);
         dev->setDRate(4.8);
         dev->setDeviation(5.0);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
         break;
       case MOD_GFSK:
         dev->setModulation(1);
         dev->setDRate(4.8);
         dev->setDeviation(5.0);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
         break;
       case MOD_MSK:
         dev->setModulation(4);
         dev->setDRate(4.8);
         dev->setDeviation(2.4);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
         break;
       default:
         break;
@@ -247,16 +318,46 @@ public:
     if (high < low) { float t = low; low = high; high = t; }
 
     float stepMHz = 0.20f;
-    if (modulation == MOD_OOK || modulation == MOD_ASK) stepMHz = 0.10f;
 
     extern bool scanningRadio;
 
+    digitalWrite(PN532SS_PIN, HIGH);
+    digitalWrite(CSN1_PIN, HIGH);
+    digitalWrite(LORA_NSS, HIGH);
+    dev->SpiStrobe(CC1101_SIDLE);
+    dev->RegConfigSettings();
     switch (modulation) {
-      case MOD_OOK: case MOD_ASK: dev->setModulation(2); break;
-      case MOD_2FSK:              dev->setModulation(0); break;
-      case MOD_GFSK:              dev->setModulation(1); break;
-      case MOD_MSK:               dev->setModulation(4); break;
-      default:                    dev->setModulation(0); break;
+      case MOD_OOK: case MOD_ASK:
+        dev->setModulation(2);
+        dev->setRxBW(203.125f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x03);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x00);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
+        break;
+      case MOD_2FSK:
+        dev->setModulation(0);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
+        break;
+      case MOD_GFSK:
+        dev->setModulation(1);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
+        break;
+      case MOD_MSK:
+        dev->setModulation(4);
+        dev->setRxBW(101.5625f);
+        dev->SpiWriteReg(CC1101_AGCCTRL2, 0x43);
+        dev->SpiWriteReg(CC1101_AGCCTRL1, 0x40);
+        dev->SpiWriteReg(CC1101_AGCCTRL0, 0x91);
+        break;
+      default:
+        dev->setModulation(0);
+        break;
     }
 
     // ── Diagnostic header ──

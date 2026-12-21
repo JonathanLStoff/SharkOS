@@ -1,6 +1,11 @@
 # Build artifacts
 build/
 .gradle/
+
+# ESP-IDF component manager (regenerated from dependencies.lock; do not commit)
+managed_components/
+sdkconfig
+sdkconfig.old
 *.apk
 *.aar
 *.aab
@@ -10,6 +15,10 @@ build/
 # Rust
 target/
 Cargo.lock
+
+# Python
+__pycache__/
+*.pyc
 
 # Android
 android/app/build/

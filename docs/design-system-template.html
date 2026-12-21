@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SharkOS — Android App Design System (Interactive Preview)</title>
+  <style>
+    /* =====================================================================
+       SHARKOS DESIGN SYSTEM v1 — "Tactical Telemetry" (OLED-First)
+       Interactive spec + clickable Android companion app prototype
+       ===================================================================== */
+    :root {
+      /* Surface elevation (pure OLED black base -> elevated cards) */
+      --bg-void:       #05070b;
+      --bg-surface-0:  #0a0f17;
+      --bg-surface-1:  #111824;
+      --bg-surface-2:  #182233;
+      --bg-hover:      #1f2d42;
+
+      /* Borders */
+      --border-subtle: rgba(148, 179, 214, 0.14);
+      --border-strong: rgba(56, 189, 248, 0.42);
+
+      /* Brand & Radio Domain Accents */
+      --accent-cyan:   #38bdf8;   /* Primary / Sub-GHz / Interactive */
+      --accent-teal:   #2dd4bf;   /* Pass / Signal Lock / Connected */
+      --accent-amber:  #fbbf24;   /* Boot Diag / Pairing / Warning */
+      --accent-violet: #a78bfa;   /* BLE / NFC */
+      --accent-coral:  #fb7185;   /* Wi-Fi / Active TX / Alert */
+      --accent-red:    #ef4444;   /* Fail / Critical */
+
+      /* Text hierarchy */
+      --text-primary:  #f1f5f9;
+      --text-secondary:#94a3b8;
+      --text-muted:    #64748b;
+
+      /* Typography */
+      --font-ui:   'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', Consolas, monospace;
+
+      /* Radii & Spacing */
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-pill: 999px;
+      --touch-min: 44px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at 15% 10%, #0e1a2b 0%, var(--bg-void) 55%);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      line-height: 1.5;
+      min-height: 100vh;
+      padding: 24px;
+    }
+
+    .page {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+
+    /* Header */
+    .hero {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 20px 24px;
+      background: linear-gradient(135deg, rgba(56,189,248,0.09), rgba(45,212,191,0.04));
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+    }
+    .hero-title { display: flex; align-items: center; gap: 14px; }
+    .logo-mark {
+      width: 44px; height: 44px; border-radius: 12px;
+      background: linear-gradient(135deg, #0ea5e9, #14b8a6);
+      display: grid; place-items: center;
+      font-family: var(--font-mono); font-weight: 800; font-size: 18px; color: #041017;
+      box-shadow: 0 0 24px rgba(56,189,248,0.35);
+    }
+    .hero h1 { font-size: 20px; letter-spacing: -0.02em; }
+    .hero p  { font-size: 13px; color: var(--text-secondary); }
+    .controls-row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    /* Shared Buttons */
+    .btn {
+      font-family: var(--font-ui);
+      font-size: 12px; font-weight: 600;
+      padding: 0 14px; height: 36px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface-2);
+      color: var(--text-primary);
+      cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px;
+      transition: all 0.14s ease;
+    }
+    .btn:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+    .btn.primary {
+      background: rgba(56,189,248,0.16);
+      border-color: var(--accent-cyan);
+      color: var(--accent-cyan);
+    }
+    .btn.primary:hover { background: rgba(56,189,248,0.26); }
+    .btn.active { background: var(--accent-cyan); color: #041017; border-color: var(--accent-cyan); }
+    .btn.danger { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.45); color: #fca5a5; }
+    .btn.success { background: rgba(45,212,191,0.14); border-color: rgba(45,212,191,0.45); color: var(--accent-teal); }
+
+    /* Section chrome */
+    .section-hdr {
+      display: flex; align-items: baseline; justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .section-hdr h2 {
+      font-size: 13px; font-weight: 700; letter-spacing: 0.1em;
+      text-transform: uppercase; color: var(--accent-cyan);
+      font-family: var(--font-mono);
+    }
+    .section-hdr span { font-size: 12px; color: var(--text-muted); }
+
+    /* =====================================================================
+       LIVE ANDROID DEVICE FRAME (Interactive Prototype)
+       ===================================================================== */
+    .device-stage {
+      display: flex;
+      justify-content: center;
+      padding: 20px;
+      background: var(--bg-surface-0);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+    }
+    .phone-frame {
+      width: 820px;
+      height: 430px;
+      background: #000000;
+      border: 3px solid #263245;
+      border-radius: 26px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.04) inset;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: width 0.25s ease, height 0.25s ease;
+    }
+    .phone-frame.portrait {
+      width: 390px;
+      height: 760px;
+    }
+
+    /* App Top Status Bar */
+    .app-topbar {
+      height: 48px;
+      flex-shrink: 0;
+      background: var(--bg-surface-0);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      gap: 10px;
+    }
+    .app-brand {
+      display: flex; align-items: center; gap: 8px;
+      font-family: var(--font-mono); font-size: 13px; font-weight: 700; letter-spacing: 0.06em;
+    }
+    .led-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: var(--radius-pill);
+      font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+      background: rgba(45,212,191,0.12);
+      border: 1px solid rgba(45,212,191,0.35);
+      color: var(--accent-teal);
+      cursor: pointer;
+    }
+    .led-pill.yellow {
+      background: rgba(251,191,36,0.12);
+      border-color: rgba(251,191,36,0.45);
+      color: var(--accent-amber);
+    }
+    .led-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: currentColor;
+      box-shadow: 0 0 10px currentColor;
+    }
+    .led-pill.yellow .led-dot { animation: pulse 0.8s infinite alternate; }
+    @keyframes pulse { from { opacity: 1; } to { opacity: 0.2; } }
+
+    .topbar-metrics {
+      display: flex; align-items: center; gap: 10px;
+      font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary);
+    }
+
+    /* App Body Layout (Landscape Rail vs Portrait Bottom Nav) */
+    .app-shell {
+      flex: 1; min-height: 0;
+      display: flex;
+      flex-direction: row;
+    }
+    .phone-frame.portrait .app-shell {
+      flex-direction: column-reverse;
+    }
+
+    .nav-rail {
+      width: 84px; flex-shrink: 0;
+      background: var(--bg-surface-0);
+      border-right: 1px solid var(--border-subtle);
+      display: flex; flex-direction: column;
+      padding: 8px 6px; gap: 6px;
+    }
+    .phone-frame.portrait .nav-rail {
+      width: 100%; height: 64px;
+      flex-direction: row;
+      border-right: none;
+      border-top: 1px solid var(--border-subtle);
+      justify-content: space-around;
+      padding: 6px;
+    }
+    .nav-item {
+      flex: 1; min-height: 48px;
+      border-radius: var(--radius-md);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-ui); font-size: 10px; font-weight: 600;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+      cursor: pointer; transition: all 0.12s ease;
+    }
+    .nav-item:hover { background: var(--bg-surface-1); color: var(--text-primary); }
+    .nav-item.active {
+      background: rgba(56,189,248,0.14);
+      border-color: rgba(56,189,248,0.4);
+      color: var(--accent-cyan);
+    }
+    .nav-icon { font-size: 16px; line-height: 1; }
+
+    /* Main Screen Viewport */
+    .screen-viewport {
+      flex: 1; min-width: 0; min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+      background: #04070c;
+    }
+    .screen-pane { display: none; flex-direction: column; gap: 12px; height: 100%; }
+    .screen-pane.active { display: flex; }
+
+    /* Quick Hub Grid */
+    .hub-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .phone-frame.portrait .hub-grid { grid-template-columns: repeat(2, 1fr); }
+    .tool-tile {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      display: flex; flex-direction: column; gap: 6px;
+      cursor: pointer;
+      transition: transform 0.1s ease, border-color 0.12s ease;
+      text-align: left;
+      color: inherit;
+    }
+    .tool-tile:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .tile-top { display: flex; justify-content: space-between; align-items: center; }
+    .tile-tag {
+      font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+      padding: 2px 7px; border-radius: var(--radius-pill);
+      text-transform: uppercase;
+    }
+    .tag-cyan   { background: rgba(56,189,248,0.14); color: var(--accent-cyan); }
+    .tag-violet { background: rgba(167,139,250,0.14); color: var(--accent-violet); }
+    .tag-coral  { background: rgba(251,113,133,0.14); color: var(--accent-coral); }
+    .tag-teal   { background: rgba(45,212,191,0.14); color: var(--accent-teal); }
+    .tag-amber  { background: rgba(251,191,36,0.14); color: var(--accent-amber); }
+    .tile-name  { font-size: 14px; font-weight: 700; }
+    .tile-sub   { font-size: 11px; color: var(--text-secondary); }
+
+    /* Diagnostics Grid */
+    .diag-banner {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      background: rgba(45,212,191,0.09);
+      border: 1px solid rgba(45,212,191,0.35);
+    }
+    .diag-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .phone-frame.portrait .diag-grid { grid-template-columns: 1fr; }
+    .diag-card {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .diag-label { font-size: 12px; font-weight: 600; }
+    .diag-meta  { font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary); }
+    .badge {
+      font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+      padding: 3px 8px; border-radius: var(--radius-sm);
+    }
+    .badge.pass { background: rgba(45,212,191,0.16); color: var(--accent-teal); }
+    .badge.fail { background: rgba(239,68,68,0.16); color: #f87171; }
+    .badge.nc   { background: rgba(148,163,184,0.12); color: var(--text-secondary); }
+
+    /* Sub-GHz Spectrum View */
+    .rf-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      padding: 8px 10px;
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+    }
+    .rf-chip {
+      font-family: var(--font-mono); font-size: 11px;
+      padding: 5px 10px; border-radius: var(--radius-sm);
+      background: var(--bg-surface-0);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+    }
+    .spectrum-box {
+      flex: 1; min-height: 170px;
+      background: var(--bg-surface-0);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .bars {
+      flex: 1; display: flex; align-items: flex-end; gap: 3px;
+      padding-top: 8px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .bar {
+      flex: 1; border-radius: 3px 3px 0 0;
+      background: linear-gradient(180deg, var(--accent-cyan), rgba(56,189,248,0.2));
+      transition: height 0.25s ease;
+    }
+    .bar.peak {
+      background: linear-gradient(180deg, var(--accent-teal), rgba(45,212,191,0.25));
+      box-shadow: 0 0 12px rgba(45,212,191,0.45);
+    }
+    .axis {
+      display: flex; justify-content: space-between;
+      font-family: var(--font-mono); font-size: 10px; color: var(--text-muted);
+    }
+
+    /* Packet Table */
+    .pkt-table {
+      width: 100%; border-collapse: collapse;
+      font-family: var(--font-mono); font-size: 11px;
+    }
+    .pkt-table th {
+      text-align: left; color: var(--text-muted); font-size: 10px;
+      padding: 6px 8px; border-bottom: 1px solid var(--border-subtle);
+      text-transform: uppercase;
+    }
+    .pkt-table td {
+      padding: 7px 8px; border-bottom: 1px solid rgba(148,179,214,0.07);
+    }
+    .pkt-table tr:hover td { background: var(--bg-surface-2); }
+
+    /* =====================================================================
+       DESIGN TOKENS & COMPONENT SPEC GRID
+       ===================================================================== */
+    .spec-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+    }
+    .spec-card {
+      background: var(--bg-surface-0);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .spec-card h3 {
+      font-size: 12px; font-family: var(--font-mono);
+      text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary);
+    }
+    .swatch-list { display: flex; flex-direction: column; gap: 8px; }
+    .swatch {
+      display: flex; align-items: center; gap: 10px;
+      font-size: 12px;
+    }
+    .swatch-box {
+      width: 28px; height: 28px; border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.12); flex-shrink: 0;
+    }
+    .swatch code { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); margin-left: auto; }
+    .type-row { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 0; border-bottom: 1px solid rgba(148,179,214,0.08); }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <!-- Hero Header -->
+    <header class="hero">
+      <div class="hero-title">
+        <div class="logo-mark">S/</div>
+        <div>
+          <h1>SharkOS Android Design System — v1 Preview</h1>
+          <p>OLED-first tactical telemetry UI · 44dp+ touch targets · Responsive Landscape Rail + Portrait Bottom Nav</p>
+        </div>
+      </div>
+      <div class="controls-row">
+        <button id="btnLandscape" class="btn active">Landscape (820×430)</button>
+        <button id="btnPortrait" class="btn">Portrait (390×760)</button>
+        <button id="btnToggleLed" class="btn">Toggle LED State</button>
+      </div>
+    </header>
+
+    <!-- Interactive Android Prototype -->
+    <section>
+      <div class="section-hdr">
+        <h2>01 · Interactive App Preview</h2>
+        <span>Click tabs, LED pill, or live spectrum sweep</span>
+      </div>
+      <div class="device-stage">
+        <div id="phoneFrame" class="phone-frame">
+          <!-- App Top Bar -->
+          <div class="app-topbar">
+            <div class="app-brand">
+              <span style="color:var(--accent-cyan)">▸</span> SHARKOS
+            </div>
+            <div id="ledPill" class="led-pill" title="Click to toggle Paired vs Boot-Diag Yellow">
+              <span class="led-dot"></span>
+              <span id="ledText">BLE PAIRED · GREEN</span>
+            </div>
+            <div class="topbar-metrics">
+              <span>CC1101×2</span>
+              <span>PN532</span>
+              <span style="color:var(--accent-teal)">94%</span>
+            </div>
+          </div>
+
+          <!-- App Shell -->
+          <div class="app-shell">
+            <!-- Navigation Rail / Bottom Bar -->
+            <nav class="nav-rail">
+              <button class="nav-item active" data-tab="hub"><span class="nav-icon">⊞</span>Hub</button>
+              <button class="nav-item" data-tab="diag"><span class="nav-icon">✓</span>Diag</button>
+              <button class="nav-item" data-tab="subghz"><span class="nav-icon">∿</span>Sub-GHz</button>
+              <button class="nav-item" data-tab="sniffer"><span class="nav-icon">☰</span>Sniffer</button>
+              <button class="nav-item" data-tab="settings"><span class="nav-icon">⚙</span>Config</button>
+            </nav>
+
+            <!-- Screen Content -->
+            <main class="screen-viewport">
+              <!-- TAB 1: HUB -->
+              <div id="tab-hub" class="screen-pane active">
+                <div class="hub-grid">
+                  <button class="tool-tile" data-jump="subghz">
+                    <div class="tile-top"><span class="tile-tag tag-cyan">Sub-GHz</span><span>433 MHz</span></div>
+                    <div class="tile-name">Spectrum &amp; TX</div>
+                    <div class="tile-sub">Dual CC1101 · LoRa LLCC68</div>
+                  </button>
+                  <button class="tool-tile" data-jump="sniffer">
+                    <div class="tile-top"><span class="tile-tag tag-coral">Wi-Fi</span><span>6 APs</span></div>
+                    <div class="tile-name">Wi-Fi Capture</div>
+                    <div class="tile-sub">Channel scan · Promiscuous</div>
+                  </button>
+                  <button class="tool-tile" data-jump="diag">
+                    <div class="tile-top"><span class="tile-tag tag-violet">BLE</span><span>23 Dev</span></div>
+                    <div class="tile-name">BLE &amp; Emulator</div>
+                    <div class="tile-sub">Passive scan · Spoof adv</div>
+                  </button>
+                  <button class="tool-tile" data-jump="diag">
+                    <div class="tile-top"><span class="tile-tag tag-violet">NFC</span><span>PN532</span></div>
+                    <div class="tile-name">NFC Polling</div>
+                    <div class="tile-sub">ISO14443A · FW 0x32010607</div>
+                  </button>
+                  <button class="tool-tile" data-jump="diag">
+                    <div class="tile-top"><span class="tile-tag tag-teal">Diag</span><span>PASS</span></div>
+                    <div class="tile-name">Boot Diagnostics</div>
+                    <div class="tile-sub">Auto-pushed on BLE pair</div>
+                  </button>
+                  <button class="tool-tile" data-jump="settings">
+                    <div class="tile-top"><span class="tile-tag tag-amber">Telemetry</span><span>MQTT/PG</span></div>
+                    <div class="tile-name">External Logging</div>
+                    <div class="tile-sub">PostgreSQL &amp; MQTT streams</div>
+                  </button>
+                </div>
+              </div>
+
+              <!-- TAB 2: BOOT DIAGNOSTICS -->
+              <div id="tab-diag" class="screen-pane">
+                <div class="diag-banner">
+                  <div>
+                    <div style="font-weight:700;font-size:13px;color:var(--accent-teal)">BOOT DIAGNOSTICS PASSED</div>
+                    <div style="font-size:11px;color:var(--text-secondary)">Received automatically over BLE (279 bytes · MTU 512)</div>
+                  </div>
+                  <button class="btn primary" style="height:32px">Re-Run Diag</button>
+                </div>
+                <div class="diag-grid">
+                  <div class="diag-card">
+                    <div><div class="diag-label">CC1101 1 → 2 RF</div><div class="diag-meta">2-FSK 433.0 MHz · -18 dBm</div></div>
+                    <span class="badge pass">PASS</span>
+                  </div>
+                  <div class="diag-card">
+                    <div><div class="diag-label">CC1101 2 → 1 RF</div><div class="diag-meta">2-FSK 433.0 MHz · -21 dBm</div></div>
+                    <span class="badge pass">PASS</span>
+                  </div>
+                  <div class="diag-card">
+                    <div><div class="diag-label">BLE Scan &amp; Emulator</div><div class="diag-meta">23 devices · adv restore OK</div></div>
+                    <span class="badge pass">PASS</span>
+                  </div>
+                  <div class="diag-card">
+                    <div><div class="diag-label">Wi-Fi 2.4 GHz Scan</div><div class="diag-meta">6 APs · SharkOS-LINK active</div></div>
+                    <span class="badge pass">PASS</span>
+                  </div>
+                  <div class="diag-card">
+                    <div><div class="diag-label">NFC (PN532)</div><div class="diag-meta">FW 0x32010607 · RF poll OK</div></div>
+                    <span class="badge pass">PASS</span>
+                  </div>
+                  <div class="diag-card">
+                    <div><div class="diag-label">nRF24 (Optional)</div><div class="diag-meta">Not fitted on board</div></div>
+                    <span class="badge nc">N/C</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- TAB 3: SUB-GHZ SPECTRUM -->
+              <div id="tab-subghz" class="screen-pane">
+                <div class="rf-toolbar">
+                  <span class="rf-chip">400.0 – 433.9 MHz</span>
+                  <span class="rf-chip" style="color:var(--accent-cyan)">R1: 2-FSK</span>
+                  <span class="rf-chip" style="color:var(--accent-teal)">R2: OOK</span>
+                  <button id="btnSweep" class="btn success" style="margin-left:auto;height:30px">▶ Live Sweep</button>
+                </div>
+                <div class="spectrum-box">
+                  <div id="spectrumBars" class="bars"></div>
+                  <div class="axis"><span>400.0 MHz</span><span>416.5 MHz</span><span>433.92 MHz (Peak -18 dBm)</span></div>
+                </div>
+              </div>
+
+              <!-- TAB 4: PACKET SNIFFER -->
+              <div id="tab-sniffer" class="screen-pane">
+                <div class="rf-toolbar">
+                  <span class="rf-chip">SQLite Session: 3 packets</span>
+                  <button class="btn primary" style="margin-left:auto;height:30px">Export CSV</button>
+                </div>
+                <div style="background:var(--bg-surface-1);border:1px solid var(--border-subtle);border-radius:var(--radius-md);overflow:auto">
+                  <table class="pkt-table">
+                    <thead><tr><th>Time</th><th>Freq</th><th>Mod</th><th>RSSI</th><th>Hex Payload</th></tr></thead>
+                    <tbody>
+                      <tr><td>23:41:02</td><td>433.00</td><td style="color:var(--accent-cyan)">2-FSK</td><td style="color:var(--accent-teal)">-18</td><td>53 48 41 52 4B 31 32</td></tr>
+                      <tr><td>23:41:03</td><td>433.00</td><td style="color:var(--accent-cyan)">2-FSK</td><td style="color:var(--accent-teal)">-21</td><td>53 48 41 52 4B 32 31</td></tr>
+                      <tr><td>23:41:08</td><td>433.92</td><td style="color:var(--accent-amber)">OOK</td><td>-64</td><td>AA 55 01 9F 4C 22</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- TAB 5: SETTINGS -->
+              <div id="tab-settings" class="screen-pane">
+                <div class="diag-grid">
+                  <div class="diag-card" style="flex-direction:column;align-items:stretch;gap:8px">
+                    <div class="tile-top"><span class="diag-label">PostgreSQL Logger</span><span class="badge pass">CONNECTED</span></div>
+                    <div class="diag-meta">192.168.1.112:5432 / sharkos</div>
+                  </div>
+                  <div class="diag-card" style="flex-direction:column;align-items:stretch;gap:8px">
+                    <div class="tile-top"><span class="diag-label">MQTT Broker</span><span class="badge pass">STREAMING</span></div>
+                    <div class="diag-meta">sharkos/{wifi,subghz,bluetooth}/packets</div>
+                  </div>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Design Tokens & Component Spec -->
+    <section>
+      <div class="section-hdr">
+        <h2>02 · Design Tokens &amp; Component Rules</h2>
+        <span>Replace inline styles in android/rust_ui/src/index.html</span>
+      </div>
+      <div class="spec-grid">
+        <div class="spec-card">
+          <h3>Surface &amp; Domain Palette</h3>
+          <div class="swatch-list">
+            <div class="swatch"><div class="swatch-box" style="background:#05070b"></div>Void / OLED Canvas<code>#05070B</code></div>
+            <div class="swatch"><div class="swatch-box" style="background:#111824"></div>Surface 1 (Card)<code>#111824</code></div>
+            <div class="swatch"><div class="swatch-box" style="background:#38bdf8"></div>Cyan (Primary / Sub-GHz)<code>#38BDF8</code></div>
+            <div class="swatch"><div class="swatch-box" style="background:#2dd4bf"></div>Teal (Pass / Connected)<code>#2DD4BF</code></div>
+            <div class="swatch"><div class="swatch-box" style="background:#fbbf24"></div>Amber (Boot Diag / LED)<code>#FBBF24</code></div>
+            <div class="swatch"><div class="swatch-box" style="background:#a78bfa"></div>Violet (BLE / NFC)<code>#A78DFA</code></div>
+            <div class="swatch"><div class="swatch-box" style="background:#fb7185"></div>Coral (Wi-Fi / TX)<code>#FB7185</code></div>
+          </div>
+        </div>
+
+        <div class="spec-card">
+          <h3>Typography Scale</h3>
+          <div class="type-row"><span style="font-size:18px;font-weight:700">Screen Title</span><code>18px / 700 UI</code></div>
+          <div class="type-row"><span style="font-size:14px;font-weight:700">Card Heading</span><code>14px / 700 UI</code></div>
+          <div class="type-row"><span style="font-size:12px;color:var(--text-secondary)">Body / Label</span><code>12px / 500 UI</code></div>
+          <div class="type-row"><span style="font-family:var(--font-mono);font-size:13px;color:var(--accent-cyan)">433.920 MHz · -18 dBm</span><code>13px Mono</code></div>
+          <div class="type-row"><span style="font-family:var(--font-mono);font-size:11px;color:var(--accent-teal)">53 48 41 52 4B 31 32</span><code>11px Mono Hex</code></div>
+        </div>
+
+        <div class="spec-card">
+          <h3>Buttons, Badges &amp; Touch Targets</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn primary">Primary Action</button>
+            <button class="btn success">Start Scan</button>
+            <button class="btn danger">Stop TX</button>
+            <button class="btn">Secondary</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
+            <span class="badge pass">PASS</span>
+            <span class="badge fail">FAIL</span>
+            <span class="badge nc">N/C</span>
+            <span class="tile-tag tag-cyan">SUB-GHZ</span>
+            <span class="tile-tag tag-violet">BLE</span>
+            <span class="tile-tag tag-coral">WI-FI</span>
+          </div>
+          <p style="font-size:12px;color:var(--text-secondary)">
+            All interactive controls enforce <code>min-height: 44px</code> on coarse pointers, safe-area inset padding, and zero inline CSS styles.
+          </p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const frame = document.getElementById('phoneFrame');
+    const btnLandscape = document.getElementById('btnLandscape');
+    const btnPortrait = document.getElementById('btnPortrait');
+    const ledPill = document.getElementById('ledPill');
+    const ledText = document.getElementById('ledText');
+    const barsEl = document.getElementById('spectrumBars');
+
+    function setOrientation(portrait) {
+      frame.classList.toggle('portrait', portrait);
+      btnLandscape.classList.toggle('active', !portrait);
+      btnPortrait.classList.toggle('active', portrait);
+    }
+    btnLandscape.onclick = () => setOrientation(false);
+    btnPortrait.onclick  = () => setOrientation(true);
+
+    let yellowMode = false;
+    function toggleLed() {
+      yellowMode = !yellowMode;
+      ledPill.classList.toggle('yellow', yellowMode);
+      ledText.textContent = yellowMode ? 'BOOT DIAG · FLASH YELLOW' : 'BLE PAIRED · GREEN';
+    }
+    document.getElementById('btnToggleLed').onclick = toggleLed;
+    ledPill.onclick = toggleLed;
+
+    function openTab(name) {
+      document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+      document.querySelectorAll('.screen-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
+    }
+    document.querySelectorAll('.nav-item').forEach(b => b.onclick = () => openTab(b.dataset.tab));
+    document.querySelectorAll('.tool-tile[data-jump]').forEach(t => t.onclick = () => openTab(t.dataset.jump));
+
+    function renderSpectrum() {
+      barsEl.innerHTML = '';
+      for (let i = 0; i < 36; i++) {
+        const bar = document.createElement('div');
+        const isPeak = (i === 28 || i === 29);
+        const h = isPeak ? 82 + Math.random() * 14 : 14 + Math.random() * 35;
+        bar.className = 'bar' + (isPeak ? ' peak' : '');
+        bar.style.height = h.toFixed(0) + '%';
+        barsEl.appendChild(bar);
+      }
+    }
+    renderSpectrum();
+    let timer = null;
+    document.getElementById('btnSweep').onclick = (e) => {
+      if (timer) {
+        clearInterval(timer); timer = null;
+        e.target.textContent = '▶ Live Sweep';
+      } else {
+        timer = setInterval(renderSpectrum, 450);
+        e.target.textContent = '■ Stop Sweep';
+      }
+    };
+  </script>
+</body>
+</html>

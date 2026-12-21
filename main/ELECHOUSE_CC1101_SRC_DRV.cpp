@@ -202,11 +202,13 @@ void ELECHOUSE_CC1101::Init(void)
 void ELECHOUSE_CC1101::SpiWriteReg(byte addr, byte value)
 {
   SpiStart();
+  _spiBus->beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
   digitalWrite(_SS_PIN, LOW);
-  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); SpiEnd(); return; }
+  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); _spiBus->endTransaction(); SpiEnd(); return; }
   _spiBus->transfer(addr);
   _spiBus->transfer(value); 
   digitalWrite(_SS_PIN, HIGH);
+  _spiBus->endTransaction();
   SpiEnd();
 }
 /****************************************************************
@@ -220,14 +222,16 @@ void ELECHOUSE_CC1101::SpiWriteBurstReg(byte addr, byte *buffer, byte num)
   byte i, temp;
   SpiStart();
   temp = addr | WRITE_BURST;
+  _spiBus->beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
   digitalWrite(_SS_PIN, LOW);
-  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); SpiEnd(); return; }
+  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); _spiBus->endTransaction(); SpiEnd(); return; }
   _spiBus->transfer(temp);
   for (i = 0; i < num; i++)
   {
   _spiBus->transfer(buffer[i]);
   }
   digitalWrite(_SS_PIN, HIGH);
+  _spiBus->endTransaction();
   SpiEnd();
 }
 /****************************************************************
@@ -239,10 +243,12 @@ void ELECHOUSE_CC1101::SpiWriteBurstReg(byte addr, byte *buffer, byte num)
 void ELECHOUSE_CC1101::SpiStrobe(byte strobe)
 {
   SpiStart();
+  _spiBus->beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
   digitalWrite(_SS_PIN, LOW);
-  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); SpiEnd(); return; }
+  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); _spiBus->endTransaction(); SpiEnd(); return; }
   _spiBus->transfer(strobe);
   digitalWrite(_SS_PIN, HIGH);
+  _spiBus->endTransaction();
   SpiEnd();
 }
 /****************************************************************
@@ -256,11 +262,13 @@ byte ELECHOUSE_CC1101::SpiReadReg(byte addr)
   byte temp, value;
   SpiStart();
   temp = addr| READ_SINGLE;
+  _spiBus->beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
   digitalWrite(_SS_PIN, LOW);
-  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); SpiEnd(); return 0; }
+  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); _spiBus->endTransaction(); SpiEnd(); return 0; }
   _spiBus->transfer(temp);
   value=_spiBus->transfer(0);
   digitalWrite(_SS_PIN, HIGH);
+  _spiBus->endTransaction();
   SpiEnd();
   return value;
 }
@@ -276,14 +284,16 @@ void ELECHOUSE_CC1101::SpiReadBurstReg(byte addr, byte *buffer, byte num)
   byte i,temp;
   SpiStart();
   temp = addr | READ_BURST;
+  _spiBus->beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
   digitalWrite(_SS_PIN, LOW);
-  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); SpiEnd(); return; }
+  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); _spiBus->endTransaction(); SpiEnd(); return; }
   _spiBus->transfer(temp);
   for(i=0;i<num;i++)
   {
   buffer[i]=_spiBus->transfer(0);
   }
   digitalWrite(_SS_PIN, HIGH);
+  _spiBus->endTransaction();
   SpiEnd();
 }
 
@@ -298,11 +308,13 @@ byte ELECHOUSE_CC1101::SpiReadStatus(byte addr)
   byte value,temp;
   SpiStart();
   temp = addr | READ_BURST;
+  _spiBus->beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
   digitalWrite(_SS_PIN, LOW);
-  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); SpiEnd(); return 0; }
+  if (!waitMiso(_MISO_PIN)) { digitalWrite(_SS_PIN, HIGH); _spiBus->endTransaction(); SpiEnd(); return 0; }
   _spiBus->transfer(temp);
   value=_spiBus->transfer(0);
   digitalWrite(_SS_PIN, HIGH);
+  _spiBus->endTransaction();
   SpiEnd();
   return value;
 }

@@ -1,0 +1,100 @@
+send_command:
+  name: Send SharkOS Command
+  description: Dispatch any SharkOS command (diag.run, ble.scan.start, wifi.sniffer.start, etc.)
+  fields:
+    command:
+      name: Command
+      required: true
+      example: "diag.run"
+      selector:
+        text:
+    params:
+      name: Params (JSON object)
+      required: false
+      selector:
+        object:
+
+subghz_replay:
+  name: Replay Sub-GHz Signal
+  description: Transmit / repeat a recorded or custom Sub-GHz packet
+  fields:
+    frequency_mhz:
+      name: Frequency (MHz)
+      default: 433.92
+      selector:
+        number:
+          min: 300
+          max: 960
+          step: 0.01
+    modulation:
+      name: Modulation
+      default: "2-FSK"
+      selector:
+        select:
+          options: ["OOK", "2-FSK", "GFSK", "MSK", "LoRa"]
+    data:
+      name: Payload Hex
+      default: "534841524B3031"
+      selector:
+        text:
+    repeats:
+      name: Repeats
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 10
+
+ble_emulate:
+  name: Spoof / Emulate BLE Device
+  description: Advertise as a spoofed BLE device or restore SharkOS advertising
+  fields:
+    active:
+      name: Active
+      default: true
+      selector:
+        boolean:
+    name:
+      name: Device Name
+      default: "SharkBeacon"
+      selector:
+        text:
+    mac:
+      name: Target MAC (optional)
+      selector:
+        text:
+    spoof_mac:
+      name: Spoof Static Random MAC
+      default: false
+      selector:
+        boolean:
+
+ir_send:
+  name: Transmit IR Signal
+  description: Send a universal remote preset or custom NEC/Samsung/Sony IR frame
+  fields:
+    preset:
+      name: Preset (optional)
+      selector:
+        select:
+          options: ["tv_power", "tv_mute", "tv_vol"]
+    proto:
+      name: Protocol
+      default: "NEC"
+      selector:
+        select:
+          options: ["NEC", "Samsung", "Sony"]
+    addr:
+      name: Address
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 65535
+    cmd:
+      name: Command
+      default: 66
+      selector:
+        number:
+          min: 0
+          max: 255

@@ -254,27 +254,7 @@ impl RecorderStore {
 
 fn session_db_path(base_dir: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(base_dir).map_err(|e| format!("create recorder dir: {e}"))?;
-    cleanup_old_session_dbs(base_dir);
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("clock error: {e}"))?
-        .as_millis();
-    Ok(base_dir.join(format!("{SESSION_PREFIX}{ts}.db")))
-}
-
-fn cleanup_old_session_dbs(base_dir: &Path) {
-    let Ok(entries) = fs::read_dir(base_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        if name.starts_with(SESSION_PREFIX) {
-            let _ = fs::remove_file(path);
-        }
-    }
+    Ok(base_dir.join("sharkos-sniffer-persistent.db"))
 }
 
 fn with_store<T>(f: impl FnOnce(&mut RecorderStore) -> Result<T, String>) -> Result<T, String> {

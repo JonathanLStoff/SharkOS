@@ -4,1159 +4,1435 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="screen-orientation" content="landscape" />
     <title>SharkOS</title>
-    <style>
-      /* ═══════════════════════════════════════════════
-         SharkOS · VSCode High Contrast Theme
-         ═══════════════════════════════════════════════ */
-
-      /* ── Design tokens ── */
-      :root {
-        /* Surfaces */
-        --bg:          #000000;
-        --bg-1:        #0d0d0d;
-        --bg-2:        #161616;
-        --bg-hover:    #1f1f1f;
-        --bg-sel:      #0e2a40;
-
-        /* Text */
-        --text:        #d4d4d4;
-        --text-hi:     #ffffff;
-        --muted:       #6e6e6e;
-        --muted-hi:    #9d9d9d;
-
-        /* Borders */
-        --bdr:         #3c3c3c;
-        --bdr-hi:      #6fc3df;
-        --bdr-focus:   #ffff00;
-
-        /* VSCode syntax palette */
-        --accent:      #4fc1ff;
-        --accent-dim:  #1575b4;
-        --success:     #4ec9b0;
-        --warning:     #dcdcaa;
-        --danger:      #f44747;
-        --string:      #ce9178;
-        --tertiary:    #c586c0;
-        --comment:     #6a9955;
-
-        /* Legacy aliases — keeps inline-style vars working */
-        --bg-panel:    #0d0d0d;
-        --card:        #0d0d0d;
-        --quinary:     rgba(79,193,255,0.09);
-        --senary:      rgba(197,134,192,0.09);
-        --quinary-darker: #071520;
-        --senary-darker:  #150a1e;
-        --light:         #f5f5f5;
-        --light-secondary:#f44747;
-        --glass:         rgba(255,255,255,0.02);
-
-        font-family: 'Cascadia Code','Consolas','Courier New',monospace;
-      }
-
-      /* ── Reset ── */
-      *,*::before,*::after { box-sizing:border-box; }
-      html,body {
-        height:100%; margin:0; padding:0;
-        overflow:hidden;
-        background:var(--bg);
-        color:var(--text);
-        -webkit-tap-highlight-color:transparent;
-        touch-action:manipulation;
-      }
-
-      /* ── App shell — safe-area aware ── */
-      .app {
-        /* Dynamic viewport height accounts for Android soft-nav bar appearing/disappearing */
-        height: 100vh;
-        height: 100dvh;
-        width: 100vw;
-        max-width: 100vw;
-        max-height: 100dvh;
-        margin: 0;
-        /* Safe-area insets keep content away from notches, punch-holes, status bars.
-           Fallback values give a minimum breathing room on devices that don't expose them. */
-        padding-top:    env(safe-area-inset-top,    0px);
-        padding-right:  env(safe-area-inset-right,  0px);
-        padding-bottom: env(safe-area-inset-bottom, 0px);
-        padding-left:   env(safe-area-inset-left,   0px);
-        box-sizing: border-box;
-        background: var(--bg);
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-      }
-
-      /* ── Title bar ── */
-      header {
-        flex: 0 0 auto;
-        display: flex; align-items: center; gap: 4px;
-        height: 42px; min-height: 42px;
-        /* Horizontal padding: minimum 12px each side so controls never clip on any device */
-        padding: 0 max(12px, env(safe-area-inset-right, 12px)) 0 max(12px, env(safe-area-inset-left, 12px));
-        background: var(--bg-1);
-        border-bottom: 1px solid var(--bdr);
-      }
-      header h1 {
-        margin:0 0 0 6px;
-        font-size:11px; font-weight:400;
-        color:var(--muted-hi);
-        letter-spacing:0.1em;
-        text-transform:uppercase;
-      }
-      .toolbar { margin-left:auto; display:flex; gap:3px; align-items:center; }
-
-      /* ── Buttons ── */
-      .btn {
-        background:var(--bg-2);
-        border:1px solid var(--bdr);
-        color:var(--text);
-        padding:0 10px;
-        height:26px; min-height:26px;
-        border-radius:0;
-        cursor:pointer;
-        font-family:inherit; font-size:11px; font-weight:400;
-        letter-spacing:0.03em;
-        touch-action:manipulation;
-        display:inline-flex; align-items:center; justify-content:center; gap:4px;
-        transition:border-color .06s,background .06s,color .06s;
-        white-space:nowrap; user-select:none;
-      }
-      .btn:hover:not([disabled]) {
-        background:var(--bg-hover);
-        border-color:var(--bdr-hi);
-        color:var(--text-hi);
-      }
-      .btn:focus-visible { outline:1px solid var(--bdr-focus); outline-offset:0; }
-      .btn:active:not([disabled]) { background:var(--bg-sel); border-color:var(--accent-dim); }
-      .btn.secondary { background:transparent; border-color:var(--bdr); color:var(--muted-hi); }
-      .btn.secondary:hover:not([disabled]) { border-color:var(--bdr-hi); color:var(--text-hi); }
-      .btn[disabled] { opacity:.35; cursor:default; }
-      .btn.playing { border-color:var(--accent-dim); color:var(--accent); }
-      #recordBtn.recording { border-color:var(--danger); color:var(--danger); background:rgba(244,71,71,0.07); }
-
-      /* ── Touch targets on coarse pointers ── */
-      @media(pointer:coarse) {
-        .btn { height:40px; min-height:40px; padding:0 14px; font-size:12px; }
-        header { height:46px; min-height:46px; }
-        .menu-btn { min-height:48px; }
-      }
-
-      /* ── Main menu grid ── */
-      #main-menu {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        grid-auto-rows: 1fr; /* rows fill available height evenly per page */
-        gap: 1px;
-        padding: 1px max(1px, env(safe-area-inset-right, 1px))
-                    1px max(1px, env(safe-area-inset-left,  1px));
-        background: var(--bdr);
-        flex: 1; min-height: 0;
-        overflow: hidden; /* pagination — no scroll */
-      }
-      .menu-btn {
-        display:flex; align-items:center; justify-content:flex-start;
-        padding:0 14px;
-        background:var(--bg-1);
-        border:none; border-left:2px solid transparent;
-        color:var(--muted-hi);
-        font-family:inherit; font-size:11px; font-weight:400;
-        letter-spacing:0.05em; text-transform:uppercase;
-        cursor:pointer; outline:none;
-        transition:background .06s,border-color .06s,color .06s;
-      }
-      .menu-btn:hover {
-        background:var(--bg-hover);
-        border-left-color:var(--accent);
-        color:var(--text-hi);
-      }
-      .menu-btn.selected, .menu-btn:focus-visible {
-        background:var(--bg-sel);
-        border-left-color:var(--accent);
-        color:var(--text-hi); outline:none;
-      }
-      .menu-grid-title {
-        color:var(--muted); font-size:10px;
-        text-transform:uppercase; letter-spacing:0.12em;
-        padding:6px 4px 2px; margin:0;
-      }
-
-      /* Section titles (added inline in HTML) */
-      .vsc-section-title {
-        display: flex; align-items: center; gap: 6px;
-        font-size: 10px; font-weight: 700;
-        letter-spacing: 0.12em; text-transform: uppercase;
-        color: var(--muted);
-        /* Safe horizontal padding so text never clips at screen edge */
-        padding: 8px max(12px, env(safe-area-inset-right, 12px)) 6px max(12px, env(safe-area-inset-left, 12px));
-        border-bottom: 1px solid var(--bdr);
-        user-select: none;
-        background: var(--bg-1);
-      }
-      .vsc-section-title::before { content:'▸'; font-size:9px; }
-
-      /* ── Submenus ── */
-      .submenu {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 1px;
-        padding: 1px max(1px, env(safe-area-inset-right, 1px))
-                    1px max(1px, env(safe-area-inset-left,  1px));
-        background: var(--bdr);
-        flex: 1; min-height: 0; overflow-y: auto;
-      }
-      .submenu .menu-btn { font-size:11px; min-height:44px; }
-      .submenu.ble  .menu-btn:hover { border-left-color:var(--tertiary); }
-      .submenu.wifi .menu-btn:hover { border-left-color:var(--danger); }
-
-      /* Section containers */
-      .submenu,
-      #wifi-menu, #ble-menu, #sub-ghz-menu,
-      #sub-ghz-disruptor, #sub-ghz-smart-disruptor,
-      #settings-menu { overflow-y: auto; flex: 1; min-height: 0; }
-      /* #main-menu keeps overflow:hidden (pagination) */
-
-      /* ── Menu pagination bar ── */
-      #menu-pager-bar {
-        display: flex;
-        align-items: center;
-        gap: 0;
-        background: var(--bg-1);
-        border-bottom: 1px solid var(--bdr);
-        padding-right: max(8px, env(safe-area-inset-right, 8px));
-        padding-left:  max(12px, env(safe-area-inset-left, 12px));
-      }
-      #menu-pager-bar .vsc-section-title {
-        border-bottom: none;
-        padding-left: 0;
-        padding-right: 8px;
-      }
-      .menu-pager-btn {
-        background: transparent;
-        border: 1px solid var(--bdr);
-        color: var(--muted-hi);
-        width: 32px; height: 30px;
-        cursor: pointer;
-        font-family: inherit;
-        font-size: 11px;
-        display: flex; align-items: center; justify-content: center;
-        touch-action: manipulation;
-        flex-shrink: 0;
-      }
-      .menu-pager-btn:hover:not([disabled]) { border-color: var(--bdr-hi); color: var(--text-hi); }
-      .menu-pager-btn[disabled] { opacity: 0.28; cursor: default; }
-      #menu-page-label {
-        font-size: 10px;
-        color: var(--muted);
-        min-width: 36px;
-        text-align: center;
-        padding: 0 4px;
-        user-select: none;
-      }
-      /* Page dot strip */
-      #menu-dots {
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        gap: 8px;
-        padding: 7px max(12px, env(safe-area-inset-right, 12px))
-                    max(7px, env(safe-area-inset-bottom, 7px))
-                    max(12px, env(safe-area-inset-left, 12px));
-        background: var(--bg-1);
-        border-top: 1px solid var(--bdr);
-        flex-shrink: 0;
-      }
-      .menu-dot {
-        width: 8px; height: 8px;
-        border-radius: 50%;
-        border: 1px solid var(--bdr);
-        background: transparent;
-        cursor: pointer;
-        padding: 0;
-        /* larger touch target */
-        position: relative;
-        flex-shrink: 0;
-      }
-      .menu-dot::after {
-        content: '';
-        position: absolute;
-        inset: -8px;
-      }
-      .menu-dot.active { background: var(--accent); border-color: var(--accent); }
-      .menu-dot:hover:not(.active) { border-color: var(--muted); }
-
-      /* ── Chart / split-pane screen ── */
-      #chart-screen {
-        display:flex; flex:1;
-        gap:0; min-height:0; overflow:hidden;
-      }
-      .panels {
-        background:var(--bg-1);
-        border-right:1px solid var(--bdr);
-        padding:8px;
-        box-sizing:border-box;
-        display:flex; flex-direction:column;
-        min-height:0; overflow:hidden;
-      }
-      .panels:last-of-type { border-right:none; }
-      .chart-main        { flex:2; min-width:0; min-height:0; }
-      .log-panel         { flex:1; min-width:0; min-height:0; }
-      .sniffer-mid-panel { flex:1.5; min-width:0; min-height:0; display:none; }
-
-      .chart-canvas { display:block; width:100% !important; height:100% !important; }
-      .chart-inner  { position:relative; width:100%; height:100%; flex:1; min-height:200px; }
-      .zoom-container { overflow:auto; flex:1; min-height:0; display:flex; flex-direction:column; }
-      .zoomable-container canvas { transform-origin:center center; }
-
-      /* ── Cell scan output ── */
-      #cell-scan-output {
-        flex:1; min-height:0; overflow:auto;
-        font-family:inherit;
-        background:var(--bg); padding:8px;
-        border:1px solid var(--bdr);
-        color:var(--success); font-size:11px; line-height:1.6;
-      }
-
-      /* ── Small controls ── */
-      .small-ctrl {
-        display:inline-flex; align-items:center; justify-content:center;
-        width:26px; height:26px;
-        border:1px solid var(--bdr); background:transparent;
-        color:var(--text); cursor:pointer; margin:0 3px;
-        font-weight:700; font-size:12px; border-radius:0;
-      }
-      .small-ctrl:hover { border-color:var(--bdr-hi); color:var(--text-hi); }
-
-      /* ── Misc ── */
-      .hidden { display:none !important; }
-      [hidden] { display:none !important; }
-      section { min-height:0; }
-
-      /* ── Status dots ── */
-      .status-dot { width:8px; height:8px; border-radius:50%; display:inline-block; background:var(--muted); }
-      .status-dot.ok  { background:var(--success); }
-      .status-dot.err { background:var(--danger); }
-
-      /* ── Device picker modal ── */
-      #device-picker-overlay {
-        position:fixed; inset:0;
-        background:rgba(0,0,0,0.78);
-        display:flex; align-items:center; justify-content:center;
-        z-index:1000; padding:20px;
-      }
-      #device-picker {
-        width:560px; max-width:calc(100% - 32px);
-        background:var(--bg-1);
-        border:1px solid var(--bdr-hi);
-        padding:18px; box-sizing:border-box;
-      }
-      #device-picker h3 {
-        margin:0 0 12px; font-size:11px; font-weight:400;
-        color:var(--muted-hi); text-transform:uppercase; letter-spacing:0.1em;
-      }
-      #device-picker select {
-        width:100%; padding:6px 8px;
-        background:var(--bg); border:1px solid var(--bdr);
-        color:var(--text); font-family:inherit; font-size:12px;
-        min-height:32px; border-radius:0;
-      }
-      #device-picker .btn { min-width:80px; }
-      @media(max-width:640px){
-        #device-picker { width:100%; max-height:80vh; overflow:auto; padding:12px; }
-      }
-
-      /* ── Global input / select / textarea overrides ── */
-      /* Ensures all inline-styled controls get the VSCode HC look */
-      input[type="number"],input[type="text"],input[type="password"],input[type="email"],
-      select,textarea {
-        background:var(--bg) !important;
-        border:1px solid var(--bdr) !important;
-        color:var(--text) !important;
-        font-family:inherit !important;
-        font-size:12px !important;
-        border-radius:0 !important;
-        padding:4px 6px !important;
-        outline:none !important;
-        box-sizing:border-box !important;
-      }
-      input:focus,select:focus,textarea:focus {
-        border-color:var(--bdr-hi) !important;
-        outline:1px solid var(--bdr-focus) !important;
-        outline-offset:-1px !important;
-      }
-      input[type="checkbox"] {
-        accent-color:var(--accent) !important;
-        width:14px !important; height:14px !important;
-        border-radius:0 !important; padding:0 !important;
-      }
-      select option { background:var(--bg-1); color:var(--text); }
-      label { color:var(--muted-hi); font-size:11px; }
-
-      /* ── Settings ── */
-      .settings-input {
-        width:100%; padding:5px 8px;
-        border:1px solid var(--bdr);
-        background:var(--bg); color:var(--text);
-        font-family:inherit; font-size:12px;
-        border-radius:0; box-sizing:border-box;
-      }
-      .settings-input:focus { border-color:var(--bdr-hi); outline:1px solid var(--bdr-focus); outline-offset:-1px; }
-      .settings-card {
-        background:var(--bg); border:1px solid var(--bdr);
-        padding:12px; margin-bottom:8px;
-      }
-      .settings-card h4 {
-        margin:0 0 10px; font-size:10px; font-weight:400;
-        color:var(--muted); text-transform:uppercase; letter-spacing:0.1em;
-        border-bottom:1px solid var(--bdr); padding-bottom:6px;
-      }
-      .settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
-      .settings-grid .full { grid-column:1/-1; }
-      .settings-label { display:flex; flex-direction:column; gap:3px; color:var(--muted); font-size:11px; }
-      .settings-row { display:flex; gap:8px; align-items:center; margin-top:8px; }
-
-      /* ── Disruptor ── */
-      .disruptor-bubble {
-        padding:6px 10px; font-size:11px; font-weight:700;
-        text-align:center; margin-bottom:6px;
-        letter-spacing:0.06em; text-transform:uppercase; border-radius:0;
-      }
-      .disruptor-bubble.active   { background:rgba(78,201,176,0.07); border:1px solid var(--success); color:var(--success); }
-      .disruptor-bubble.inactive { background:rgba(244,71,71,0.06);  border:1px solid var(--danger);  color:var(--danger);  }
-      .disruptor-card { background:var(--bg); border:1px solid var(--bdr); padding:10px; margin-bottom:8px; }
-      .disruptor-card.greyed-out { opacity:.3; pointer-events:none; }
-      .power-selector { display:flex; gap:1px; margin-top:6px; background:var(--bdr); }
-      .power-btn {
-        flex:1; padding:5px 2px;
-        border:none; background:var(--bg-2);
-        color:var(--muted); font-family:inherit; font-size:10px;
-        font-weight:700; cursor:pointer;
-        text-transform:uppercase; letter-spacing:0.06em;
-      }
-      .power-btn.selected { background:var(--accent-dim); color:var(--text-hi); }
-      .power-btn:hover:not(.selected) { background:var(--bg-hover); color:var(--text); }
-
-      /* ── Packet recorder table ── */
-      #recorder-table { width:100%; border-collapse:collapse; font-size:11px; }
-      #recorder-table th,#recorder-table td {
-        padding:2px 5px;
-        border-bottom:1px solid var(--bdr);
-        text-align:left; white-space:nowrap;
-        font-family:inherit;
-      }
-      #recorder-table th {
-        color:var(--muted); font-size:9px; font-weight:400;
-        text-transform:uppercase; letter-spacing:0.08em;
-        background:var(--bg); position:sticky; top:0; z-index:1;
-        border-bottom-color:var(--bdr-hi);
-      }
-      #recorder-table tr[data-sniffer-row-id] { cursor:pointer; }
-      #recorder-table tr.selected { background:var(--bg-sel) !important; }
-      #recorder-table tr:hover { background:var(--bg-hover); }
-
-      /* ── Sniffer detail panel ── */
-      .sniffer-detail-toolbar {
-        display:flex; align-items:center;
-        justify-content:space-between; gap:6px;
-        flex-wrap:wrap; margin-bottom:8px;
-        padding-bottom:6px; border-bottom:1px solid var(--bdr);
-      }
-      .sniffer-detail-meta { display:flex; gap:10px; flex-wrap:wrap; color:var(--muted); font-size:11px; }
-      .sniffer-detail-meta strong { color:var(--text-hi); font-weight:400; }
-      .sniffer-mode-switch { display:flex; gap:1px; background:var(--bdr); }
-      .sniffer-mode-switch .btn {
-        border:none; background:var(--bg-2); color:var(--muted-hi);
-        height:24px; padding:0 10px; font-size:11px;
-      }
-      .sniffer-mode-switch .btn.selected { background:var(--accent-dim); color:var(--text-hi); border:none; }
-      .sniffer-mode-switch .btn:hover:not(.selected) { background:var(--bg-hover); color:var(--text-hi); }
-      .sniffer-detail-output {
-        flex:1; min-height:0; overflow:auto;
-        margin:0; padding:10px;
-        border:1px solid var(--bdr); background:var(--bg);
-        color:var(--success); font-family:inherit;
-        font-size:11px; line-height:1.6;
-        white-space:pre-wrap; word-break:break-word;
-      }
-
-      /* ── Scrollbars ── */
-      ::-webkit-scrollbar { width:5px; height:5px; }
-      ::-webkit-scrollbar-track { background:var(--bg); }
-      ::-webkit-scrollbar-thumb { background:var(--bdr); }
-      ::-webkit-scrollbar-thumb:hover { background:var(--muted); }
-      * { scrollbar-width:thin; scrollbar-color:var(--bdr) var(--bg); }
-
-      /* ── Responsive ── */
-      #chart-screen { min-height:0; }
-      .panels { overflow:hidden; }
-      @media(max-width:900px) {
-        #chart-screen { flex-direction:column; }
-        .chart-main,.log-panel,.sniffer-mid-panel { flex:1; }
-      }
-      @media(max-width:600px) {
-        /* portrait phone: single column with taller rows */
-        #main-menu { grid-template-columns:1fr; }
-        .submenu   { grid-template-columns:1fr; }
-        header h1  { display:none; }
-      }
-      @media(min-width:1400px) {
-        /* large tablet landscape: 4-column menu */
-        #main-menu { grid-template-columns:repeat(4,1fr); }
-      }
-    </style>
+    <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="app">
-      <header>
-        <div style="display:flex;gap:3px;align-items:center">
-          <button id="backBtn" class="btn secondary">◀</button>
-          <button id="recordBtn" class="btn" title="Record">●</button>
-          <button id="playBtn" class="btn" title="Play">▶</button>
-          <button id="stopBtn" class="btn" title="Stop">■</button>
-        </div>
-        <!-- sub‑GHz header controls -->
-        <div id="subghz-header-controls" style="display:none;flex-direction:column;gap:3px;margin-left:10px">
-          <div style="display:flex;align-items:center;gap:5px">
-            <label style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em">Hi</label>
-            <input id="subghzFreqInput1" type="number" min="300" max="1000" step="0.1" value="433.0" style="width:90px;text-align:center" />
-            <label style="font-size:10px;color:var(--muted)">MHz</label>
-            <select id="subghzModSelect1" style="width:90px">
-              <option value="OOK">OOK</option>
-              <option value="2-FSK">2-FSK</option>
-              <option value="4-FSK">4-FSK</option>
-              <option value="ASK">ASK</option>
-              <option value="GFSK">GFSK</option>
-              <option value="MSK">MSK</option>
-              <option value="LoRa">LoRa</option>
-            </select>
-          </div>
-          <div style="display:flex;align-items:center;gap:5px">
-            <label style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em">Lo</label>
-            <input id="subghzFreqInput2" type="number" min="300" max="1000" step="0.1" value="400.0" style="width:90px;text-align:center" />
-            <label style="font-size:10px;color:var(--muted)">MHz</label>
-            <select id="subghzModSelect2" style="width:90px">
-              <option value="OOK">OOK</option>
-              <option value="2-FSK">2-FSK</option>
-              <option value="4-FSK">4-FSK</option>
-              <option value="ASK">ASK</option>
-              <option value="GFSK">GFSK</option>
-              <option value="MSK">MSK</option>
-            </select>
+    <div class="app-shell">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">S/</div>
+          <div class="brand-text">
+            <span class="brand-name">SHARKOS</span>
+            <span class="brand-ver">ESP32-S3 · RF TOOL</span>
           </div>
         </div>
-
-        <!-- Wi-Fi header controls -->
-        <div id="wifi-header-controls" style="display:none;align-items:center;gap:5px;margin-left:10px">
-          <select id="wifiBandSelect" style="width:90px">
-            <option value="2.4">2.4 GHz</option>
-            <option value="5" hidden>5 GHz</option>
-          </select>
-          <select id="wifiChannelSelect" style="width:100px">
-            <option value="all">All Channels</option>
-          </select>
-        </div>
-        <h1>SharkOS</h1>
-        <div class="toolbar">
-          <div id="connectedDevice" style="color:var(--muted);font-size:10px;letter-spacing:.04em">No device connected</div>
-          <button id="requestPermsBtn" class="btn">Connect</button>
-        </div>
+        <button id="blePillBtn" class="ble-pill" type="button">
+          <span class="ble-dot"></span>
+          <span id="blePillLabel">Connect BLE</span>
+        </button>
       </header>
 
-      <!-- Device picker modal -->
-      <div id="device-picker-overlay" hidden=true role="dialog" aria-modal="true">
-        <div id="device-picker">
-          <h3 style="margin-top:0;color:var(--muted)">Select Bluetooth Device</h3>
-          <div style="margin:12px 0;">
-            <select id="deviceSelect" aria-label="Paired Bluetooth devices"></select>
-          </div>
-          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
-            <button id="refreshDeviceBtn" class="btn secondary">Refresh</button>
-            <button id="cancelDeviceBtn" class="btn secondary">Cancel</button>
-            <button id="saveDeviceBtn" class="btn">Save</button>
-            <button id="openBTScreenBtn" class="btn">Open Bluetooth Connection Screen</button>
-          </div>
-          <div id="devicePickerMsg" style="margin-top:8px;color:var(--muted);font-size:12px"></div>
-        </div>
-      </div>
-
-      <!-- MAIN MENU: 2-column paginated grid -->
-      <div id="menu-pager-bar">
-        <div class="vsc-section-title" style="flex:1;padding:0">SharkOS</div>
-        <button class="menu-pager-btn" id="menuPrevBtn" disabled aria-label="Previous page">◀</button>
-        <span id="menu-page-label">1/1</span>
-        <button class="menu-pager-btn" id="menuNextBtn" aria-label="Next page">▶</button>
-      </div>
-      <section id="main-menu" aria-label="main-menu" class="menu active">
-        <button class="menu-btn" data-action="wifi">Wi‑Fi</button>
-        <button class="menu-btn" data-action="ble">BLE</button>
-        <button class="menu-btn" data-action="subghz">Sub‑GHz</button>
-        <button class="menu-btn" data-action="nrf-disruptor">nRF Disruptor</button>
-        <button class="menu-btn" data-action="nrf-scanner">nRF Scanner</button>
-        <button class="menu-btn" data-action="nfc">NFC</button>
-        <button class="menu-btn" data-action="cell-scan">Cell Scan</button>
-        <button class="menu-btn" data-action="infrared">Infrared</button>
-        <button class="menu-btn" data-action="gpio">GPIO</button>
-        <button class="menu-btn" data-action="apps">Apps</button>
-        <button class="menu-btn" data-action="bad-usb">Bad USB</button>
-        <button class="menu-btn" data-action="remotes">Universal Remotes</button>
-        <button class="menu-btn" data-action="oscilloscope">Oscilloscope</button>
-        <button class="menu-btn" data-action="wifi-scan">Wi‑Fi Scan</button>
-        <button id="systemInfoBtn" class="menu-btn">System Info</button>
-        <button class="menu-btn" data-action="settings">Settings</button>
-        <button class="menu-btn" data-action="about">About</button>
-      </section>
-      <!-- Page dots (JS will populate) -->
-      <div id="menu-dots"></div>
-
-      <!-- BLE Submenu -->
-      <section id="ble-menu" hidden=true>
-        <div class="vsc-section-title">BLE</div>
-        <div class="submenu ble">
-          <button class="menu-btn" data-action="ble-scanner">Scanner</button>
-          <button class="menu-btn" data-action="ble-packet-sender">Packet Sender</button>
-          <button class="menu-btn" data-action="ble-spoof">Spoof Device</button>
-        </div>
-      </section>
-
-      <!-- Wi‑Fi Submenu -->
-      <section id="wifi-menu" hidden=true>
-        <div class="vsc-section-title">Wi‑Fi</div>
-        <div class="submenu wifi">
-            <button class="menu-btn" data-action="wifi-scanner">Scanner</button>
-            <button class="menu-btn" data-action="wifi-channel-scan">Channel Scan</button>
-          <button class="menu-btn" data-action="wifi-deauth">Deauth</button>
-          <button class="menu-btn" data-action="wifi-spoofer">Spoofer</button>
-          <button class="menu-btn" data-action="wifi-packet-sender">Packet Sender</button>
-          <button class="menu-btn" data-action="wifi-restful">RESTful Request</button>
-          <button class="menu-btn" data-action="wifi-wireshark">Wireshark (Capture)</button>
-          <button class="menu-btn" data-action="wifi-https-cracker">HTTPS Intercept / Cracker</button>
-          <button class="menu-btn" data-action="wifi-wpa-cracker">WPA Handshake Capture & Crack</button>
-        </div>
-      </section>
-      <!-- Wi‑Fi: Wireshark-like capture UI -->
-      <section id="wifi-wireshark" hidden=true>
-        <div class="panels" style="flex-direction:column;gap:12px;">
-          <h3 style="margin-top:0;color:var(--muted)">Wireshark - Packet Capture</h3>
-          <div style="display:flex;gap:8px;align-items:center">
-            <button id="wifi-capture-start" class="btn">Start Capture</button>
-            <button id="wifi-capture-stop" class="btn secondary">Stop</button>
-            <button id="wifi-capture-save" class="btn">Save PCAP</button>
-            <label style="color:var(--muted);margin-left:12px">Filter:</label>
-            <input id="wifi-capture-filter" type="text" placeholder="tcp port 80" style="padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);width:240px" />
-          </div>
-          <div style="overflow:auto;max-height:320px;border-radius:6px;border:1px solid rgba(255,255,255,0.02);padding:8px;background:linear-gradient(180deg, rgba(255,255,255,0.01), transparent)">
-            <table id="wifi-capture-table" style="width:100%;border-collapse:collapse;font-size:12px">
-              <thead><tr><th>Time</th><th>Src</th><th>Dst</th><th>Proto</th><th>Len</th><th>Info</th></tr></thead>
-              <tbody></tbody>
-            </table>
-          </div>
-          <div id="wifi-capture-log" style="font-family:monospace;color:var(--muted);margin-top:8px"></div>
-          <p style="color:var(--muted);font-size:12px">Note: This UI stores captured frames locally in the app and exposes a save-to-pcap action. The ESP32 backend must provide a capture helper to forward raw frames; see the Rust stubs added in <em>src</em>.</p>
-        </div>
-      </section>
-
-      <!-- Wi‑Fi: HTTPS intercept / cracking UI (placeholder) -->
-      <section id="wifi-https-cracker" hidden=true>
-        <div class="panels" style="flex-direction:column;gap:12px;">
-          <h3 style="margin-top:0;color:var(--muted)">HTTPS Intercept / Cracker (experimental)</h3>
-          <p style="color:var(--muted);font-size:13px">Provides UI to manage intercepted TLS flows and attempt offline cracking or downgrade analysis. Requires MITM capture and TLS keys / session data. This is a placeholder UI that triggers backend workflows.</p>
-          <div style="display:flex;gap:8px;align-items:center">
-            <button id="https-intercept-start" class="btn">Start Intercept</button>
-            <button id="https-intercept-stop" class="btn secondary">Stop</button>
-            <button id="https-save" class="btn">Save Intercepts</button>
-          </div>
-          <div style="overflow:auto;max-height:240px;padding:8px;border-radius:6px;border:1px solid rgba(255,255,255,0.02);background:linear-gradient(180deg, rgba(255,255,255,0.01), transparent)">
-            <table id="https-intercept-table" style="width:100%;border-collapse:collapse;font-size:12px">
-              <thead><tr><th>Time</th><th>Host</th><th>SNI</th><th>Cipher</th><th>Notes</th></tr></thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <!-- Wi‑Fi: WPA handshake capture and basic crack UI (placeholder) -->
-      <section id="wifi-wpa-cracker" hidden=true>
-        <div class="panels" style="flex-direction:column;gap:12px;">
-          <h3 style="margin-top:0;color:var(--muted)">WPA Handshake Capture & Crack</h3>
-          <p style="color:var(--muted);font-size:13px">Capture handshakes, export as PCAP, and optionally kick off an offline cracking job (wordlist-based). Backend must provide capture and cracking integration.</p>
-          <div style="display:flex;gap:8px;align-items:center">
-            <button id="wpa-capture-start" class="btn">Capture Handshakes</button>
-            <button id="wpa-capture-stop" class="btn secondary">Stop</button>
-            <button id="wpa-export" class="btn">Export PCAP</button>
-            <button id="wpa-crack-start" class="btn">Start Crack (wordlist)</button>
-          </div>
-          <div style="overflow:auto;max-height:240px;padding:8px;border-radius:6px;border:1px solid rgba(255,255,255,0.02);background:linear-gradient(180deg, rgba(255,255,255,0.01), transparent)">
-            <table id="wpa-handshake-table" style="width:100%;border-collapse:collapse;font-size:12px">
-              <thead><tr><th>Time</th><th>SSID</th><th>BSSID</th><th>Notes</th></tr></thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-      <section id="sub-ghz-menu" hidden=true>
-        <div class="vsc-section-title">Sub‑GHz</div>
-        <div class="submenu sub-ghz">
-          <button class="menu-btn" data-action="sub-ghz-scanner">Spectrum Analyzer</button>
-          <button class="menu-btn" data-action="sub-ghz-playback">Playback</button>
-          <button class="menu-btn" data-action="sub-ghz-recorder">Packet Sniffer</button>
-          <button class="menu-btn" data-action="sub-ghz-packet-sender">Packet Sender</button>
-          <button class="menu-btn" data-action="sub-ghz-algorithms">Algorithms</button>
-          <button class="menu-btn" data-action="sub-ghz-disruptor">Disruptor</button>
-          <button class="menu-btn" data-action="sub-ghz-smart-disruptor">Smart Disruptor</button>
-          <button class="menu-btn" data-action="subghz-test">Radio Test</button>
-          <button class="menu-btn" data-action="device-status">Device Status</button>
-        </div>
-      </section>
-      <!-- Algorithms submenu for sub-GHz radio analysis / cracking -->
-      <section id="sub-ghz-algorithms" hidden=true>
-        <div class="vsc-section-title">RF Algorithms</div>
-        <div class="submenu sub-ghz">
-          <button class="menu-btn" data-action="algo-symbol-timing">Symbol Timing</button>
-          <button class="menu-btn" data-action="algo-crc-recovery">CRC Recovery</button>
-          <button class="menu-btn" data-action="algo-burst-cluster">Burst Clustering</button>
-          <button class="menu-btn" data-action="algo-entropy">Entropy Analysis</button>
-          <button class="menu-btn" data-action="algo-fingerprint">Protocol Fingerprint</button>
-          <button class="menu-btn" data-action="algo-fec-recover">FEC Recovery</button>
-          <button class="menu-btn" data-action="algo-blind-rate">Blind Rate Est.</button>
-          <button class="menu-btn" data-action="algo-lora-detect">LoRa Frame Detect</button>
-          <button class="menu-btn" data-action="algo-mod-ranker">Modulation Ranker</button>
-          <button class="menu-btn" data-action="algo-repeater-detector">Repetition Detector</button>
-          <!-- cryptographic helpers (call stub decryption functions) -->
-          <button class="menu-btn" data-action="algo-aes128">AES-128 ECB</button>
-          <button class="menu-btn" data-action="algo-caesar">Caesar Cipher</button>
-        </div>
-      </section>
-
-      <!-- SUB-GHZ DISRUPTOR SCREEN -->
-      <section id="sub-ghz-disruptor" hidden=true>
-        <div style="display:flex;flex-direction:column;gap:12px;padding:4px">
-          <div class="menu-grid-title">Sub-GHz Disruptor</div>
-
-          <!-- Radio 1 -->
-          <div class="disruptor-card" id="disruptor-card-1">
-            <div id="disruptor-bubble-1" class="disruptor-bubble inactive">Radio 1 is not disrupting</div>
-            <!-- Freq range -->
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
-              <label style="color:var(--muted);font-size:13px;font-weight:700">Freq Range</label>
-              <select id="disruptorFreqRange1" style="padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700">
-                <option value="431-435" selected>431 – 435 MHz</option>
-                <option value="433-437">433 – 437 MHz</option>
-                <option value="435-439">435 – 439 MHz</option>
-                <option value="custom">Custom</option>
-              </select>
-              <!-- LoRa ranges (hidden by default, shown when LoRa selected) -->
-              <select id="disruptorFreqRangeLoRa1" style="display:none;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700">
-                <option value="902-906" selected>902 – 906 MHz</option>
-                <option value="907-910">907 – 910 MHz</option>
-                <option value="911-915">911 – 915 MHz</option>
-                <option value="916-920">916 – 920 MHz</option>
-                <option value="921-925">921 – 925 MHz</option>
-                <option value="926-930">926 – 930 MHz</option>
-                <option value="custom">Custom</option>
-              </select>
-              <input id="disruptorStartFreq1" type="number" min="300" max="1000" step="0.1" value="432" style="width:80px;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;text-align:center;display:none" />
-              <span id="disruptorFreqSep1" style="color:var(--muted);font-size:13px;display:none">–</span>
-              <input id="disruptorStopFreq1" type="number" min="300" max="1000" step="0.1" value="436" style="width:80px;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;text-align:center;display:none" />
-              <span id="disruptorFreqUnit1" style="color:var(--muted);font-size:13px;display:none">MHz</span>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
-              <label style="color:var(--muted);font-size:13px">Modulation</label>
-              <select id="disruptorModSelect1" style="padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700">
-                <option value="OOK">OOK</option>
-                <option value="2-FSK">2-FSK</option>
-                <option value="4-FSK">4-FSK</option>
-                <option value="ASK">ASK</option>
-                <option value="GFSK">GFSK</option>
-                <option value="MSK">MSK</option>
-                <option value="LoRa">LoRa</option>
-              </select>
-            </div>
-            <div style="margin-top:8px">
-              <label style="color:var(--muted);font-size:13px">Power Level</label>
-              <div class="power-selector" id="power-selector-1">
-                <button class="power-btn selected" data-power="0">LOW</button>
-                <button class="power-btn" data-power="1">MID</button>
-                <button class="power-btn" data-power="2">MAX</button>
+      <!-- Main Body + Nav -->
+      <div class="body-wrap">
+        <div class="content-col">
+        <main class="viewport">
+          <!-- ==================== TAB 1: HOME ==================== -->
+          <section id="tab-home" class="tab-pane active">
+            <!-- Cute Flipper-Style Matrix Shark Mascot -->
+            <div id="mascotCard" class="mascot-card" role="button" tabindex="0">
+              <div class="mascot-avatar">
+                <!-- Cute pixel/vector Matrix shark SVG -->
+                <svg id="chompySvg" viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+                  <g fill="none">
+                    <!-- Dorsal fin -->
+                    <path d="M29 14 L36 3 L40 15 Z" fill="#3dff8f" opacity="0.92"/>
+                    <!-- Tail fin -->
+                    <path d="M49 23 L60 12 L57 25 L61 36 L49 29 Z" fill="#3dff8f" opacity="0.88"/>
+                    <!-- Body -->
+                    <path d="M7 25 C12 14, 34 11, 51 22 C52 24, 52 27, 50 29 C36 37, 15 36, 7 25 Z" fill="#0b2e1b" stroke="#3dff8f" stroke-width="2.2"/>
+                    <!-- Belly highlight -->
+                    <path d="M12 28 C21 33, 36 33, 46 28" stroke="#3dff8f" stroke-width="1.4" opacity="0.65"/>
+                    <!-- Pectoral fin -->
+                    <path d="M24 31 L18 42 L31 34 Z" fill="#3dff8f" opacity="0.85"/>
+                    <!-- Gill slits -->
+                    <line x1="27" y1="21" x2="26" y2="28" stroke="#3dff8f" stroke-width="1.5" stroke-linecap="round"/>
+                    <line x1="31" y1="21" x2="30" y2="28" stroke="#3dff8f" stroke-width="1.5" stroke-linecap="round"/>
+                    <!-- Cute expressive eye -->
+                    <circle id="chompyEye" cx="18" cy="22" r="2.7" fill="#3dff8f"/>
+                    <circle cx="17.2" cy="21.2" r="0.9" fill="#031208"/>
+                    <!-- Cute little grin / teeth -->
+                    <path id="chompyMouth" d="M11 27 Q16 30 21 27" stroke="#3dff8f" stroke-width="1.5" stroke-linecap="round"/>
+                    <!-- Matrix code sparkles -->
+                    <text x="34" y="25" fill="#3dff8f" font-family="monospace" font-size="6" opacity="0.85">01</text>
+                    <text x="41" y="29" fill="#3dff8f" font-family="monospace" font-size="5" opacity="0.7">10</text>
+                  </g>
+                </svg>
+              </div>
+              <div class="mascot-info">
+                <div class="mascot-top">
+                  <span class="mascot-name">CHOMPY // v2</span>
+                  <span id="mascotMoodTag" class="mascot-mood-tag">READY</span>
+                </div>
+                <div id="mascotSpeech" class="mascot-speech">( ^‿^ ) ready to sniff! tap a module below</div>
+                <div id="mascotSub" class="mascot-sub">Tap Chompy · BLE MTU 512 · Flipper-minimal UI</div>
               </div>
             </div>
-          </div>
 
-          <!-- Radio 2 -->
-          <div class="disruptor-card" id="disruptor-card-2">
-            <div id="disruptor-bubble-2" class="disruptor-bubble inactive">Radio 2 is not disrupting</div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
-              <label style="color:var(--muted);font-size:13px;font-weight:700">Freq Range</label>
-              <select id="disruptorFreqRange2" style="padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700">
-                <option value="431-435" selected>431 – 435 MHz</option>
-                <option value="433-437">433 – 437 MHz</option>
-                <option value="435-439">435 – 439 MHz</option>
-                <option value="custom">Custom</option>
-              </select>
-              <select id="disruptorFreqRangeLoRa2" style="display:none;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700">
-                <option value="902-906" selected>902 – 906 MHz</option>
-                <option value="907-910">907 – 910 MHz</option>
-                <option value="911-915">911 – 915 MHz</option>
-                <option value="916-920">916 – 920 MHz</option>
-                <option value="921-925">921 – 925 MHz</option>
-                <option value="926-930">926 – 930 MHz</option>
-                <option value="custom">Custom</option>
-              </select>
-              <input id="disruptorStartFreq2" type="number" min="300" max="1000" step="0.1" value="432" style="width:80px;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;text-align:center;display:none" />
-              <span id="disruptorFreqSep2" style="color:var(--muted);font-size:13px;display:none">–</span>
-              <input id="disruptorStopFreq2" type="number" min="300" max="1000" step="0.1" value="436" style="width:80px;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;text-align:center;display:none" />
-              <span id="disruptorFreqUnit2" style="color:var(--muted);font-size:13px;display:none">MHz</span>
+            <div class="sec-label">
+              <span>Modules</span>
+              <span id="homeQuickStatus">Standby</span>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
-              <label style="color:var(--muted);font-size:13px">Modulation</label>
-              <select id="disruptorModSelect2" style="padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700">
-                <option value="OOK">OOK</option>
-                <option value="2-FSK">2-FSK</option>
-                <option value="4-FSK">4-FSK</option>
-                <option value="ASK">ASK</option>
-                <option value="GFSK">GFSK</option>
-                <option value="MSK">MSK</option>
-              </select>
+
+            <div class="home-grid">
+              <button class="hub-card" data-jump-tab="tools" data-jump-sub="subghz">
+                <div class="hub-card-head">
+                  <div class="hub-icon c-cyan">∿</div>
+                  <span class="hub-chip">CC1101×2</span>
+                </div>
+                <div class="hub-title">Sub-GHz</div>
+                <div class="hub-desc">Spectrum, Sniffer, TX &amp; Loopback</div>
+              </button>
+
+              <button class="hub-card" data-jump-tab="tools" data-jump-sub="wifi">
+                <div class="hub-card-head">
+                  <div class="hub-icon c-coral">⌘</div>
+                  <span class="hub-chip">2.4 GHz</span>
+                </div>
+                <div class="hub-title">Wi-Fi</div>
+                <div class="hub-desc">Scan, PCAP Capture, REST &amp; TLS</div>
+              </button>
+
+              <button class="hub-card" data-jump-tab="tools" data-jump-sub="ble">
+                <div class="hub-card-head">
+                  <div class="hub-icon c-violet">ᛒ</div>
+                  <span class="hub-chip">BLE BLAST</span>
+                </div>
+                <div class="hub-title">BLE Remotes</div>
+                <div class="hub-desc">Fan Remote Blast, Scan &amp; Profiles</div>
+              </button>
+
+              <button class="hub-card" data-jump-tab="tools" data-jump-sub="jammer">
+                <div class="hub-card-head">
+                  <div class="hub-icon c-coral">🛡</div>
+                  <span class="hub-chip">ALL-BAND</span>
+                </div>
+                <div class="hub-title">Jammer Guard</div>
+                <div class="hub-desc">Targeted &amp; Sweep Jammer Detector</div>
+              </button>
+
+              <button class="hub-card" data-jump-tab="tools" data-jump-sub="nfc">
+                <div class="hub-card-head">
+                  <div class="hub-icon c-green">◈</div>
+                  <span class="hub-chip">PN532 / IR</span>
+                </div>
+                <div class="hub-title">NFC &amp; IR</div>
+                <div class="hub-desc">Tag Poll/Write, IR Learn &amp; Blaster</div>
+              </button>
+
+              <button class="hub-card" data-jump-tab="tools" data-jump-sub="lte">
+                <div class="hub-card-head">
+                  <div class="hub-icon c-cyan">📡</div>
+                  <span class="hub-chip">NoModem SDR</span>
+                </div>
+                <div class="hub-title">LTE SDR</div>
+                <div class="hub-desc">Cell Towers &amp; Uplink Power Sweep</div>
+              </button>
+
+              <button class="hub-card" data-jump-tab="device" data-jump-sub="">
+                <div class="hub-card-head">
+                  <div class="hub-icon c-green">✓</div>
+                  <span class="hub-chip">AUTO</span>
+                </div>
+                <div class="hub-title">Diagnostics</div>
+                <div class="hub-desc">Boot Self-Test &amp; Radio Health</div>
+              </button>
+              <button class="hub-card" data-jump-tab="tools" data-jump-sub="gpio">
+                <div class="hub-card-head">
+                  <div class="hub-icon c-cyan">∿</div>
+                  <span class="hub-chip">OFFLINE</span>
+                </div>
+                <div class="hub-title">Sensors &amp; GPIO</div>
+                <div class="hub-desc">Phone Cell Info, Accel, Scope &amp; I2C</div>
+              </button>
             </div>
-            <div style="margin-top:8px">
-              <label style="color:var(--muted);font-size:13px">Power Level</label>
-              <div class="power-selector" id="power-selector-2">
-                <button class="power-btn selected" data-power="0">LOW</button>
-                <button class="power-btn" data-power="1">MID</button>
-                <button class="power-btn" data-power="2">MAX</button>
+
+            <div class="card">
+              <div class="card-title"><span>Pinned replays</span></div>
+              <div id="homePinnedList" class="pinned-grid"></div>
+            </div>
+          </section>
+
+          <!-- ==================== TAB 2: TOOLS (every radio + bench tool) ==================== -->
+          <section id="tab-tools" class="tab-pane">
+            <div class="pill-strip" data-pill-group="tools">
+              <button class="seg-pill active" data-sub="subghz">Sub-GHz</button>
+              <button class="seg-pill" data-sub="sniffer">Sniffer</button>
+              <button class="seg-pill" data-sub="wifi">Wi-Fi</button>
+              <button class="seg-pill" data-sub="ble">Bluetooth</button>
+              <button class="seg-pill" data-sub="nfc">NFC</button>
+              <button class="seg-pill" data-sub="ir">IR remote</button>
+              <button class="seg-pill" data-sub="jammer">Jammer guard</button>
+              <button class="seg-pill" data-sub="lte">LTE SDR</button>
+              <button class="seg-pill" data-sub="nrf">nRF24</button>
+              <button class="seg-pill" data-sub="gpio">GPIO &amp; scope</button>
+              <button class="seg-pill" data-sub="algo">RF &amp; crypto</button>
+              <button class="seg-pill" data-sub="inspector">File inspector</button>
+              <button class="seg-pill" data-sub="apps">Apps &amp; SD</button>
+            </div>
+
+            <!-- Radio / Sub-GHz Spectrum + TX -->
+            <div id="sub-subghz" class="sub-pane active">
+              <header class="tool-head"><h2 class="ds-display">Sub-GHz</h2><p>Garage doors, car fobs, weather stations, doorbells. Find a signal, then record or send it.</p></header>
+              <div class="card">
+                <div class="readout-row">
+                  <div class="readout-main">
+                    <p class="ds-label">Strongest signal</p>
+                    <div class="ds-readout"><span id="subghzPeakFreq">---.---</span><span class="unit"> MHz</span></div>
+                  </div>
+                  <div class="readout-side">
+                    <div id="subghzPeakRssi" class="readout-rssi">--</div>
+                    <div class="ds-label" style="text-transform:none">dBm</div>
+                  </div>
+                </div>
+                <div class="chart-box">
+                  <canvas id="subghzChart"></canvas>
+                </div>
+                <div class="chart-box" style="height:82px">
+                  <canvas id="subghzWaterfallCanvas"></canvas>
+                </div>
+                <div class="row" style="justify-content:space-between">
+                  <span class="ds-label">State</span>
+                  <span id="subghzPeakBadge" class="badge nc">IDLE</span>
+                </div>
+              </div>
+
+              <div class="row band-chips">
+                <button class="btn sm ghost" data-freq-preset="300,325">315</button>
+                <button class="btn sm ghost active" data-freq-preset="420,445">433</button>
+                <button class="btn sm ghost" data-freq-preset="860,875">868</button>
+                <button class="btn sm ghost" data-freq-preset="902,928">915 LoRa</button>
+                <button id="subghzCustomPresetBtn" type="button" class="btn sm ghost">Custom</button>
+              </div>
+              <div id="subghzCustomRow" class="row" style="display:none;gap:6px;margin-bottom:6px">
+                <input id="subghzCustomLo" type="number" step="0.1" min="300" max="928" value="420.0" class="grow" placeholder="Low MHz" aria-label="Custom Low MHz" />
+                <input id="subghzCustomHi" type="number" step="0.1" min="300" max="928" value="445.0" class="grow" placeholder="High MHz" aria-label="Custom High MHz" />
+                <button id="subghzCustomApplyBtn" type="button" class="btn sm primary">Set</button>
+              </div>
+
+              <div class="row">
+                <button id="subghzStopBtn" class="btn danger" aria-label="Stop scan">■ Stop</button>
+                <button id="subghzStartBtn" class="btn primary grow">▶ Scan</button>
+              </div>
+
+              <details class="fold">
+                <summary>Advanced<span class="fold-sub">Range · modulation per radio · loopback test · auto-lock</span></summary>
+                <div class="fold-body">
+                  <div class="grid-2">
+                      <div class="field">
+                        <label>Low MHz</label>
+                        <input id="subghzBotFreq" type="number" step="0.1" value="420.0" />
+                      </div>
+                      <div class="field">
+                        <label>High MHz</label>
+                        <input id="subghzTopFreq" type="number" step="0.1" value="445.0" />
+                      </div>
+                      <div class="field">
+                        <label>Radio 1</label>
+                        <select id="subghzMod1">
+                          <option value="OOK">OOK / ASK</option>
+                          <option value="2-FSK" selected>2-FSK</option>
+                          <option value="GFSK">GFSK</option>
+                          <option value="MSK">MSK</option>
+                          <option value="LoRa">LoRa</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label>Radio 2</label>
+                        <select id="subghzMod2">
+                          <option value="OOK" selected>OOK / ASK</option>
+                          <option value="2-FSK">2-FSK</option>
+                          <option value="GFSK">GFSK</option>
+                          <option value="MSK">MSK</option>
+                        </select>
+                      </div>
+                    </div>
+                  <div class="row">
+                    <button id="subghzClearBtn" class="btn sm ghost">Clear chart</button>
+                    <button id="subghzLoopbackBtn" class="btn sm amber">Loopback test (TX)</button>
+                  </div>
+                  <div class="row">
+                    <button id="autolockStartBtn" class="btn ghost grow">⌖ Auto-lock analyzer</button>
+                    <button id="autolockStopBtn" class="btn danger" aria-label="Stop auto-lock">■</button>
+                    <span id="autolockBadge" class="badge nc">IDLE</span>
+                  </div>
+                </div>
+              </details>
+
+              <div class="card">
+                <div class="card-title"><span>Send a packet</span></div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Freq MHz</label>
+                    <input id="txFreqInput" type="number" step="0.01" value="433.92" />
+                  </div>
+                  <div class="field">
+                    <label>Modulation</label>
+                    <select id="txModSelect">
+                      <option value="2-FSK">2-FSK</option>
+                      <option value="OOK">OOK / ASK</option>
+                      <option value="GFSK">GFSK</option>
+                      <option value="LoRa">LoRa</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Payload (Hex)</label>
+                  <input id="txHexInput" type="text" value="534841524B3031" placeholder="Hex bytes e.g. AA550102" />
+                </div>
+                <div class="row">
+                  <button id="txSendBtn" class="btn grow amber">Transmit</button>
+                </div>
+                <div class="row">
+                  <input id="txProfLabel" type="text" placeholder="Name to save as" style="flex:1" />
+                  <button id="txSaveProfBtn" class="btn ghost">Save</button>
+                </div>
               </div>
             </div>
-          </div>
 
-          <!-- Start / Stop buttons -->
-          <div style="display:flex;gap:12px">
-            <button id="disruptor-start" class="btn" style="flex:1;padding:12px;font-size:15px;background:rgba(34,197,94,0.12);border-color:#22c55e;color:#22c55e">Start Disruptor</button>
-            <button id="disruptor-stop" class="btn secondary" style="flex:1;padding:12px;font-size:15px;background:rgba(239,68,68,0.08);border-color:#ef4444;color:#ef4444">Stop Disruptor</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- SUB-GHZ SMART DISRUPTOR SCREEN -->
-      <section id="sub-ghz-smart-disruptor" hidden=true>
-        <div style="display:flex;flex-direction:column;height:100%;gap:0">
-          <!-- Top bar: compact settings -->
-          <div style="display:flex;flex-wrap:wrap;gap:6px;padding:4px 4px 8px 4px;align-items:center;border-bottom:1px solid rgba(255,255,255,0.06)">
-            <label style="color:var(--muted);font-size:12px;font-weight:700">Scan</label>
-            <input id="smartDisruptDuration" type="number" min="1" max="999" value="10" style="width:48px;padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;text-align:center;font-size:12px" />
-            <select id="smartDisruptTimeUnit" style="padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;font-size:12px">
-              <option value="sec">sec</option>
-              <option value="min">min</option>
-            </select>
-            <span style="color:rgba(255,255,255,0.15)">|</span>
-            <label style="color:var(--muted);font-size:12px;font-weight:700">RSSI floor</label>
-            <input id="smartDisruptRssiFloor" type="number" min="-120" max="0" value="-50" style="width:56px;padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;text-align:center;font-size:12px" />
-            <label style="color:var(--muted);font-size:11px">dBm</label>
-            <span style="color:rgba(255,255,255,0.15)">|</span>
-            <label style="color:var(--muted);font-size:12px;font-weight:700">Power</label>
-            <div class="power-selector" id="smart-power-selector-1" style="gap:2px">
-              <button class="power-btn selected" data-power="0" style="padding:3px 8px;font-size:11px">LOW</button>
-              <button class="power-btn" data-power="1" style="padding:3px 8px;font-size:11px">MID</button>
-              <button class="power-btn" data-power="2" style="padding:3px 8px;font-size:11px">MAX</button>
-            </div>
-          </div>
-          <!-- Second row: freq range + start/stop -->
-          <div style="display:flex;flex-wrap:wrap;gap:6px;padding:4px;align-items:center;border-bottom:1px solid rgba(255,255,255,0.06)">
-            <select id="smartDisruptFreqRange" style="padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;font-size:12px">
-              <option value="423-443" selected>423 – 443 MHz</option>
-              <option value="430-450">430 – 450 MHz</option>
-              <option value="400-420">400 – 420 MHz</option>
-              <option value="custom">Custom</option>
-            </select>
-            <input id="smartDisruptStartFreq" type="number" min="300" max="1000" step="0.1" value="423" style="width:64px;padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;text-align:center;font-size:12px;display:none" />
-            <span id="smartDisruptFreqSep" style="color:var(--muted);font-size:12px;display:none">–</span>
-            <input id="smartDisruptStopFreq" type="number" min="300" max="1000" step="0.1" value="443" style="width:64px;padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);font-weight:700;text-align:center;font-size:12px;display:none" />
-            <span id="smartDisruptFreqUnit" style="color:var(--muted);font-size:12px;display:none">MHz</span>
-            <div style="flex:1"></div>
-            <div id="smart-disruptor-bubble-1" class="disruptor-bubble inactive" style="font-size:11px;padding:3px 8px">Idle</div>
-            <button id="smart-disruptor-start" class="btn" style="padding:6px 14px;font-size:13px;background:rgba(34,197,94,0.12);border-color:#22c55e;color:#22c55e">Start</button>
-            <button id="smart-disruptor-stop" class="btn secondary" style="padding:6px 14px;font-size:13px;background:rgba(239,68,68,0.08);border-color:#ef4444;color:#ef4444">Stop</button>
-          </div>
-          <!-- Status log line for feedback -->
-          <div id="smart-disruptor-status" style="padding:4px 8px;font-size:11px;color:var(--muted);border-bottom:1px solid rgba(255,255,255,0.04);min-height:18px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"></div>
-          <!-- Bottom: spectrum analyzer chart -->
-          <div id="smart-disrupt-chart-container" style="flex:1;min-height:200px;position:relative;padding:4px">
-            <canvas id="smartDisruptChart"></canvas>
-          </div>
-        </div>
-      </section>
-
-      <!-- CHART / LOG SCREEN -->
-      <section id="chart-screen" class="chart-screen hidden" hidden=true>
-        <div class="panels chart-main">
-
-          <div id="sniffer-detail-panel" class="panels hidden" hidden=true style="flex:1;gap:10px;">
-            <div class="sniffer-detail-toolbar">
-              <div>
-                <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.1em;text-transform:uppercase">▸ Packet Inspector</div>
-                <div id="sniffer-detail-summary" style="font-size:11px;color:var(--muted);margin-top:2px">Select a packet to inspect</div>
+            <!-- Radio / Sub-GHz Packet Sniffer -->
+            <div id="sub-sniffer" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">Sniffer</h2><p>Record every Sub-GHz packet in a band, inspect it as hex, bits or text, and replay it.</p></header>
+              <div class="card">
+                <div class="card-title">
+                  <span>Packet Sniffer &amp; SQLite Recorder</span>
+                  <span id="snifferCountBadge" class="badge nc">0 pkts</span>
+                </div>
+                <div class="row band-chips" style="margin-bottom:6px">
+                  <button type="button" class="btn sm ghost" data-sniff-preset="300,325">315</button>
+                  <button type="button" class="btn sm ghost" data-sniff-preset="430,436">433</button>
+                  <button type="button" class="btn sm ghost" data-sniff-preset="860,875">868</button>
+                  <button type="button" class="btn sm ghost" data-sniff-preset="902,928">915</button>
+                  <button type="button" class="btn sm ghost" data-sniff-preset="custom">Custom</button>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Low MHz</label>
+                    <input id="sniffLow" type="number" step="0.5" value="430" />
+                  </div>
+                  <div class="field">
+                    <label>High MHz</label>
+                    <input id="sniffHigh" type="number" step="0.5" value="436" />
+                  </div>
+                  <div class="field">
+                    <label>Min RSSI</label>
+                    <input id="sniffRssi" type="number" value="-80" />
+                  </div>
+                  <div class="field">
+                    <label>Modulation</label>
+                    <select id="sniffMod">
+                      <option value="AUTO">AUTO</option>
+                      <option value="OOK">OOK / ASK</option>
+                      <option value="2-FSK">2-FSK</option>
+                      <option value="LoRa">LoRa</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="row">
+                  <button id="sniffStartBtn" class="btn primary grow">● Sniff</button>
+                  <button id="sniffStopBtn" class="btn danger">■ Stop</button>
+                </div>
+                <div class="row" style="margin-top:6px">
+                  <button id="sniffSaveDbBtn" class="btn sm ghost grow">Save DB</button>
+                  <button id="sniffLoadDbBtn" class="btn sm ghost grow">Load DB</button>
+                  <button id="sniffClearBtn" class="btn sm ghost grow">Clear</button>
+                </div>
+                <div id="snifferList" class="item-list">
+                  <div class="diag-detail">Tap ● Sniff to capture packets. Tap any row to inspect &amp; replay.</div>
+                </div>
               </div>
-              <div class="sniffer-mode-switch">
-                <button class="btn secondary selected" data-sniffer-view-mode="hex">Hex</button>
-                <button class="btn secondary" data-sniffer-view-mode="binary">Binary</button>
-                <button class="btn secondary" data-sniffer-view-mode="text">Text</button>
+
+              <div class="card">
+                <div class="card-title">
+                  <span>Packet Inspector</span>
+                </div>
+                <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                  <button class="btn sm ghost" data-insp-mode="hex">HEX</button>
+                  <button class="btn sm ghost" data-insp-mode="bin">BIN</button>
+                  <button class="btn sm ghost" data-insp-mode="txt">TXT</button>
+                  <button id="sniffImportSubBtn" class="btn sm ghost">Load .SUB</button>
+                  <button id="sniffExportSubBtn" class="btn sm ghost">Save .SUB</button>
+                  <select id="sniffRepeatCnt" style="width:62px;min-height:34px;padding:4px 6px;font-size:11px">
+                    <option value="1">1×</option>
+                    <option value="3">3×</option>
+                    <option value="5">5×</option>
+                    <option value="10">10×</option>
+                  </select>
+                  <button id="sniffReplayBtn" class="btn sm amber">Repeat TX</button>
+                </div>
+                <div class="chart-box" style="height:74px;margin-bottom:6px">
+                  <canvas id="pulseWaveCanvas"></canvas>
+                </div>
+                <div id="snifferInspector" class="terminal-box">Select a captured packet to inspect bytes.</div>
               </div>
             </div>
-            <div id="sniffer-detail-meta" class="sniffer-detail-meta">
-              <span><strong>Freq</strong> <span id="sniffer-detail-freq">-</span></span>
-              <span><strong>Mod</strong> <span id="sniffer-detail-mod">-</span></span>
-              <span><strong>RSSI</strong> <span id="sniffer-detail-rssi">-</span></span>
-              <span><strong>Len</strong> <span id="sniffer-detail-len">-</span></span>
-              <span><strong>Time</strong> <span id="sniffer-detail-time">-</span></span>
-            </div>
-            <pre id="sniffer-detail-output" class="sniffer-detail-output">Tap a received transmission on the right to inspect it here.</pre>
-          </div>
 
-          <!-- sub‑GHz scanner controls moved to header (subghz-header-controls) -->
+            <!-- Radio / All-Band Jammer & Sweep Detector -->
+            <div id="sub-jammer" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">Jammer guard</h2><p>Watches the Sub-GHz bands and alerts you when something is jamming them.</p></header>
+              <div id="jammerBanner" class="diag-banner idle">
+                <div>
+                  <div id="jammerTitle" style="font-family:var(--font-mono);font-size:13px;font-weight:800;color:var(--green)">SPECTRUM GUARD STANDBY</div>
+                  <div id="jammerDetail" class="diag-detail">Monitors 315 / 433 / 868 / 915 / LoRa / Wi-Fi / BLE / nRF24 / NFC / IR</div>
+                </div>
+                <span id="jammerModeBadge" class="badge nc">IDLE</span>
+              </div>
 
-              <!-- Separate charts, but only one shown at a time -->
-              <div id="signal-panel" class="panels" style="flex:1; margin-bottom:0;">
-                <div class="zoom-container">
-                  <div class="chart-inner">
-                    <canvas id="signalChart" class="chart-canvas"></canvas>
+              <div class="card">
+                <div class="card-title">
+                  <span>Multi-Band Targeted &amp; Sweep Detector</span>
+                  <span id="jammerDutyBadge" class="badge nc">0% duty</span>
+                </div>
+                <div class="row">
+                  <div class="field" style="width:110px;flex:0 0 110px">
+                    <label>Gate dBm</label>
+                    <input id="jammerThreshInput" type="number" min="-95" max="-30" value="-62" />
+                  </div>
+                  <button id="jammerStartBtn" class="btn primary grow">▶ Start Guard</button>
+                  <button id="jammerOnceBtn" class="btn ghost">1× Check</button>
+                  <button id="jammerCalBtn" class="btn ghost">Cal</button>
+                  <button id="jammerStopBtn" class="btn danger">■</button>
+                </div>
+                <div class="chart-box">
+                  <canvas id="jammerChart"></canvas>
+                </div>
+                <div id="jammerBandsGrid" class="diag-list">
+                  <div class="diag-item">
+                    <div><div class="diag-name">315 / 433 / 868 / 915 MHz</div><div class="diag-detail">Dual-CC1101 + LoRa CSS</div></div>
+                    <span class="badge nc">WAIT</span>
+                  </div>
+                  <div class="diag-item">
+                    <div><div class="diag-name">2.4 GHz Wi-Fi / BLE / nRF24</div><div class="diag-detail">Deauth flood + adv spam + 126ch RPD</div></div>
+                    <span class="badge nc">WAIT</span>
+                  </div>
+                  <div class="diag-item">
+                    <div><div class="diag-name">13.56 MHz NFC &amp; 38 kHz IR</div><div class="diag-detail">External HF field + optical carrier</div></div>
+                    <span class="badge nc">WAIT</span>
                   </div>
                 </div>
               </div>
 
-              <div id="channels-panel" class="panels hidden" hidden=true style="flex:1; margin-top:0;">
-                <div style="display:flex;flex:1;min-height:0">
-                  <!-- Rotary dial for spectrum analyzer freq adjustment (left side) -->
-                  <div id="spectrumDialWheel" style="display:none;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:4px 8px;min-width:90px;border-right:1px solid rgba(255,255,255,0.06);user-select:none;touch-action:none">
-                    <span id="dialHighVal" style="color:var(--accent);font-size:11px;font-weight:700;white-space:nowrap">433.0</span>
-                    <svg id="rotaryDial" width="80" height="80" viewBox="0 0 80 80" style="cursor:grab">
-                      <!-- outer ring -->
-                      <circle cx="40" cy="40" r="38" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="2"/>
-                      <!-- inner knob -->
-                      <circle cx="40" cy="40" r="30" fill="var(--bg-panel)" stroke="var(--accent)" stroke-width="1.5"/>
-                      <!-- tick marks every 20° (18 ticks around the ring) -->
-                      <g id="dialTicks" stroke="rgba(255,255,255,0.15)" stroke-width="1" stroke-linecap="round">
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(0,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(20,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(40,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(60,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(80,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(100,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(120,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(140,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(160,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(180,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(200,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(220,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(240,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(260,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(280,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(300,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(320,40,40)"/>
-                        <line x1="40" y1="4" x2="40" y2="10" transform="rotate(340,40,40)"/>
-                      </g>
-                      <!-- indicator line (rotates with dial) -->
-                      <line id="dialIndicator" x1="40" y1="12" x2="40" y2="22" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" transform="rotate(0,40,40)"/>
-                      <!-- grip dots -->
-                      <circle cx="40" cy="24" r="2" fill="rgba(255,255,255,0.15)"/>
-                      <circle cx="50" cy="28" r="2" fill="rgba(255,255,255,0.15)"/>
-                      <circle cx="54" cy="40" r="2" fill="rgba(255,255,255,0.15)"/>
-                      <circle cx="50" cy="52" r="2" fill="rgba(255,255,255,0.15)"/>
-                      <circle cx="40" cy="56" r="2" fill="rgba(255,255,255,0.15)"/>
-                      <circle cx="30" cy="52" r="2" fill="rgba(255,255,255,0.15)"/>
-                      <circle cx="26" cy="40" r="2" fill="rgba(255,255,255,0.15)"/>
-                      <circle cx="30" cy="28" r="2" fill="rgba(255,255,255,0.15)"/>
-                    </svg>
-                    <span id="dialLowVal" style="color:var(--muted);font-size:11px;font-weight:700;white-space:nowrap">400.0</span>
-                    <span style="color:var(--muted);font-size:9px">MHz</span>
+              <div class="card">
+                <div class="card-title">
+                  <span>Jammer &amp; Sweep Alert Log</span>
+                  <button id="jammerClearLogBtn" class="btn sm ghost">Clear</button>
+                </div>
+                <div id="jammerLog" class="terminal-box">Tap ▶ Start Guard to watch for continuous single-frequency jammers or multi-frequency sweeps.</div>
+              </div>
+            </div>
+
+            <!-- Radio / Wi-Fi Suite -->
+            <div id="sub-wifi" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">Wi-Fi</h2><p>Nearby networks, captured frames, which phones talk to which router, and test access points.</p></header>
+              <div class="tool-seg" role="tablist"><button type="button" role="tab" class="active" data-seg-btn="networks">Networks</button><button type="button" role="tab" class="" data-seg-btn="capture">Capture</button><button type="button" role="tab" class="" data-seg-btn="clients">Clients</button><button type="button" role="tab" class="" data-seg-btn="analyze">Analyze</button><button type="button" role="tab" class="" data-seg-btn="vulns">Vulns</button><button type="button" role="tab" class="" data-seg-btn="broadcast">Broadcast</button></div>
+              <div class="card" data-seg="networks">
+                <div class="card-title">
+                  <span>Wi-Fi Scanner &amp; Channels</span>
+                  <div class="row" style="gap:5px">
+                    <span id="wifiScanTimeBadge" class="badge nc">0.0s</span>
+                    <span id="wifiCountBadge" class="badge nc">0 APs</span>
                   </div>
-                  <div class="zoom-container" style="flex:1;min-width:0">
-                    <div class="chart-inner">
-                      <canvas id="channelsChart" class="chart-canvas"></canvas>
+                </div>
+                <div class="row">
+                  <select id="wifiChannelFilter" style="flex:0 0 88px" title="Filter Wi-Fi channel">
+                    <option value="0" selected>All Ch</option>
+                    <option value="1">Ch 1</option><option value="2">Ch 2</option><option value="3">Ch 3</option>
+                    <option value="4">Ch 4</option><option value="5">Ch 5</option><option value="6">Ch 6</option>
+                    <option value="7">Ch 7</option><option value="8">Ch 8</option><option value="9">Ch 9</option>
+                    <option value="10">Ch 10</option><option value="11">Ch 11</option><option value="12">Ch 12</option>
+                    <option value="13">Ch 13</option>
+                  </select>
+                  <button id="wifiScanBtn" class="btn primary grow" style="white-space:nowrap">▶ Scan APs</button>
+                  <button id="wifiStopBtn" class="btn danger">■ Stop</button>
+                  <button id="wifiClearBtn" class="btn sm ghost">Clear</button>
+                </div>
+                <div class="chart-box">
+                  <canvas id="wifiChart"></canvas>
+                </div>
+                <div id="wifiList" class="item-list"></div>
+              </div>
+
+              <div class="card" data-seg="capture">
+                <div class="card-title">
+                  <span>Promiscuous Frame Capture &amp; PCAP</span>
+                  <div class="row" style="gap:5px">
+                    <span id="wcapEapolBadge" class="badge nc">0 EAPOL</span>
+                    <span id="wcapCountBadge" class="badge nc">0 frames</span>
+                  </div>
+                </div>
+                <div class="row">
+                  <button id="wcapStartBtn" class="btn primary grow">● Capture</button>
+                  <button id="wcapStopBtn" class="btn danger">■ Stop</button>
+                  <button id="wcapClearBtn" class="btn sm ghost">Clear</button>
+                  <button id="wcapExportBtn" class="btn ghost">Save .PCAP</button>
+                </div>
+                <div class="field">
+                  <label>Filter (MAC / MGMT / DATA / CTRL / SSID)</label>
+                  <input id="wcapFilter" type="text" placeholder="e.g. MGMT or AA:BB" />
+                </div>
+                <div id="wcapList" class="item-list">
+                  <div class="diag-detail">Tap ● Capture to sniff 802.11 frames. Tap any frame to inspect contents.</div>
+                </div>
+                <div class="row" style="margin-top:6px">
+                  <span style="font-size:11px;color:var(--text-dim);flex:1">Packet Check &amp; Contents</span>
+                  <button id="wcapInspectCheckBtn" class="btn sm ghost">Check Packet</button>
+                </div>
+                <div id="wcapLog" class="terminal-box">Select a captured frame above to inspect payload, SSID, and hex bytes.</div>
+              </div>
+
+              <div class="card" data-seg="clients">
+                <div class="card-title">
+                  <span>Client-to-AP Map, Probes &amp; OUI Lookup</span>
+                  <span id="wifiClientCountBadge" class="badge nc">0 STAs</span>
+                </div>
+                <div id="wifiClientsList" class="item-list">
+                  <div class="diag-detail">Capture frames or scan APs to resolve MAC vendors, client associations &amp; EAPOL/PMKID hits.</div>
+                </div>
+              </div>
+
+              <div class="card" data-seg="analyze">
+                <div class="card-title"><span>RESTful Request &amp; WPA/TLS Analyzer</span></div>
+                <div class="row">
+                  <select id="restMethod" style="width:92px;flex:0 0 92px">
+                    <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
+                  </select>
+                  <input id="restUrl" type="text" value="http://192.168.4.1/" placeholder="http://host:port/path" style="flex:1" />
+                  <button id="restSendBtn" class="btn primary">Send</button>
+                </div>
+                <div class="row">
+                  <input id="wpaHexInput" type="text" placeholder="Paste frame hex for EAPOL/TLS check" style="flex:1" />
+                  <button id="wpaCheckBtn" class="btn sm ghost">WPA</button>
+                  <button id="tlsCheckBtn" class="btn sm ghost">TLS SNI</button>
+                </div>
+                <div id="restOutput" class="terminal-box">HTTP / WPA / TLS output appears here.</div>
+              </div>
+
+              <div class="card" data-seg="vulns">
+                <div class="card-title">
+                  <span>Wi-Fi Vulnerabilities</span>
+                  <span class="badge warn">PASSIVE</span>
+                </div>
+                <div class="item-list">
+                  <div class="list-row">
+                    <div class="list-main">
+                      <div class="list-title">MediaTek CVE-2024-20017 &amp; Bypass</div>
+                      <div class="list-sub">Passive OUI / SSID / FW exposure check for MT7622 / MT7915 wappd &amp; separate password-bypass report</div>
+                    </div>
+                    <button id="vulnMtkOpenBtn" type="button" class="btn sm primary">Open</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="mtkVulnPanel" class="card" data-seg="vulns" style="display:none">
+                <div class="card-title">
+                  <span>MediaTek Exposure Check (Passive)</span>
+                  <span id="mtkStatusBadge" class="badge nc">IDLE</span>
+                </div>
+                <div class="diag-detail" style="margin-bottom:6px">
+                  Identification-only fingerprint (no exploit frames). Separate findings: <b>CVE-2024-20017</b> (wappd OOB write) vs. unconfirmed MediaTek <b>password-bypass</b> report.
+                </div>
+                <label class="row" style="gap:6px;margin-bottom:6px;font-size:12px">
+                  <input id="mtkAuthCheck" type="checkbox" />
+                  <span>I own or have written permission to test this network</span>
+                </label>
+                <div class="row" style="margin-bottom:6px">
+                  <select id="mtkApSelect" class="grow"><option value="">— Run live Wi-Fi scan first —</option></select>
+                  <button id="mtkRefreshBtn" type="button" class="btn sm ghost">↻ Scan</button>
+                </div>
+                <div class="row" style="margin-bottom:6px">
+                  <input id="mtkFwInput" type="text" placeholder="Optional firmware version (manual)" class="grow" />
+                  <button id="mtkCheckBtn" type="button" class="btn sm primary">Check Exposure</button>
+                </div>
+                <div id="mtkResultBox" class="terminal-box">Accept authorization, pick a live AP, then check exposure.</div>
+                <div id="mtkHistoryList" class="item-list" style="margin-top:6px"></div>
+              </div>
+
+              <div class="card" data-seg="broadcast">
+                <div class="card-title">
+                  <span>Joinable AP &amp; SSID Broadcaster</span>
+                  <span id="apCaptureSizeBadge" class="badge nc">0 KB / 512 MB</span>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>SSID (or comma-sep beacons)</label>
+                    <input id="wifiBeaconSsid" type="text" value="SharkOS-AP" placeholder="SSID" />
+                  </div>
+                  <div class="field">
+                    <label>Channel (1–13)</label>
+                    <input id="wifiBeaconCh" type="number" min="1" max="13" value="6" />
+                  </div>
+                  <div class="field">
+                    <label>Security</label>
+                    <select id="wifiApSec">
+                      <option value="OPEN" selected>Open (No Password)</option>
+                      <option value="WPA2">WPA2-PSK</option>
+                      <option value="WPA_WPA2">WPA / WPA2-PSK</option>
+                      <option value="WPA3">WPA3-PSK</option>
+                      <option value="WPA2_WPA3">WPA2 / WPA3-PSK</option>
+                      <option value="WPA">WPA-PSK</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>802.11 Tech (ESP32-S3 2.4G)</label>
+                    <select id="wifiApTech">
+                      <option value="bgn" selected>802.11 b/g/n</option>
+                      <option value="n">802.11n only</option>
+                      <option value="bg">802.11 b/g</option>
+                      <option value="b">802.11b</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Password (for WPA/WPA2/WPA3, min 8 chars)</label>
+                  <input id="wifiApPass" type="password" placeholder="Optional for Open" />
+                </div>
+                <div class="row" style="align-items:center;gap:12px;flex-wrap:wrap">
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)">
+                    <input id="apCaptureToggle" type="checkbox" style="width:16px;height:16px;min-height:16px" />
+                    Record Auth &amp; Traffic (Max 512 MB)
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)">
+                    <input id="apCaptiveToggle" type="checkbox" checked style="width:16px;height:16px;min-height:16px" />
+                    Captive DNS/HTTP Portal
+                  </label>
+                </div>
+                <div class="row">
+                  <input id="apCapturePath" type="text" placeholder="Set capture file path before recording..." style="flex:1" />
+                  <button id="apCapturePickBtn" class="btn sm ghost">Set Path</button>
+                </div>
+                <div class="row">
+                  <button id="wifiBeaconSendBtn" class="btn amber">Send 1×</button>
+                  <button id="wifiSpoofStartBtn" class="btn grow amber">▶ Start AP</button>
+                  <button id="wifiSpoofStopBtn" class="btn danger">■ Stop</button>
+                  <button id="wifiSaveProfBtn" class="btn sm ghost">+ Profile</button>
+                </div>
+                <div id="apCapturePreview" class="item-list" style="margin-top:6px">
+                  <div class="diag-detail">AP join/auth/traffic preview (shows last 20 items). Note: ESP32-S3 has 2.4 GHz b/g/n silicon (no 5 GHz ac / Wi-Fi 6 ax).</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Radio / BLE Suite (Remote Maker + Saved Remotes + Blaster) -->
+            <div id="sub-ble" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">Bluetooth</h2><p>Record Bluetooth remotes, replay their buttons, and explore nearby devices.</p></header>
+              <div class="tool-seg" role="tablist"><button type="button" role="tab" class="active" data-seg-btn="remotes">Remotes</button><button type="button" role="tab" class="" data-seg-btn="emulate">Emulate</button><button type="button" role="tab" class="" data-seg-btn="explore">Explore</button></div>
+              <div class="card" data-seg="remotes">
+                <div class="card-title">
+                  <span>BLE Remote Maker</span>
+                  <span id="bleCountBadge" class="badge nc">0 pkts</span>
+                </div>
+                <div class="row">
+                  <button id="bleScanStartBtn" class="btn primary grow">● Start Recording</button>
+                  <button id="bleScanStopBtn" class="btn danger" style="display:none">■ Stop</button>
+                  <button id="bleClearBtn" class="btn sm ghost">Clear</button>
+                </div>
+                <div class="field" style="margin-top:6px">
+                  <div class="row" style="justify-content:space-between;align-items:center">
+                    <label for="bleRssiSlider" style="margin:0">Ignore Below (Threshold)</label>
+                    <span id="bleRssiVal" class="badge warn">-75 dBm</span>
+                  </div>
+                  <input id="bleRssiSlider" type="range" min="-100" max="-25" step="1" value="-75" style="width:100%" />
+                </div>
+                <div class="field">
+                  <input id="bleFilterInput" type="text" placeholder="Filter by name, MAC, or raw hex..." />
+                </div>
+                <div id="bleIdChips" class="row" style="gap:4px;margin-bottom:6px;flex-wrap:wrap">
+                  <button type="button" class="btn sm primary" data-id-filter="all">All</button>
+                  <button type="button" class="btn sm ghost" data-id-filter="named">Named</button>
+                  <button type="button" class="btn sm ghost" data-id-filter="vendor">Vendor only</button>
+                  <button type="button" class="btn sm ghost" data-id-filter="random">Randomized</button>
+                </div>
+                <div id="bleList" class="item-list">
+                  <div class="diag-detail">Tap ● Start Recording, adjust threshold to ignore distant noise, then press your remote button. Tap ⚡ Test (1× max power) or + Add to name &amp; save it.</div>
+                </div>
+              </div>
+
+              <div class="card" data-seg="remotes">
+                <div class="card-title">
+                  <span>Saved BLE Remotes</span>
+                  <div class="row" style="gap:4px">
+                    <button id="bleExportJsonBtn" class="btn sm ghost">Export JSON</button>
+                    <button id="bleExportCsvBtn" class="btn sm ghost">CSV</button>
+                  </div>
+                </div>
+                <div class="row">
+                  <select id="bleProfSelect" style="flex:1"></select>
+                  <button id="bleRenameProfBtn" class="btn sm ghost">Rename</button>
+                  <button id="bleDelProfBtn" class="btn sm danger">Del</button>
+                </div>
+                <div id="bleRemotePad" class="home-grid" style="margin-top:6px"></div>
+                <div class="row" style="margin-top:8px">
+                  <button id="bleSyncEspBtn" class="btn sm ghost grow">Sync → ESP</button>
+                  <button id="bleLoadEspBtn" class="btn sm ghost grow">Load ← ESP</button>
+                </div>
+              </div>
+
+              <div class="card" data-seg="emulate">
+                <div class="card-title"><span>Manual Blaster &amp; Emulator</span></div>
+                <div class="field">
+                  <label>Raw Adv Blast Payload Hex (Exact 31B Remote Packet)</label>
+                  <input id="bleEmuRaw" type="text" placeholder="e.g. 0201061BFF77F801020304... (auto-filled from scan)" />
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Adv Name (opt)</label>
+                    <input id="bleEmuName" type="text" value="" placeholder="Optional if Raw Hex set" />
+                  </div>
+                  <div class="field">
+                    <label>Blast Goes (1 = once)</label>
+                    <input id="bleEmuGoes" type="number" min="1" max="50" value="1" />
+                  </div>
+                  <div class="field">
+                    <label>Manuf Hex (opt)</label>
+                    <input id="bleEmuManuf" type="text" placeholder="4C0002..." />
+                  </div>
+                  <div class="field">
+                    <label>Service UUID (opt)</label>
+                    <input id="bleEmuUuid" type="text" placeholder="180F / FFF0" />
+                  </div>
+                </div>
+                <div class="row">
+                  <input id="bleEmuMac" type="text" placeholder="Remote MAC (opt)" style="flex:1" />
+                  <label style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text-dim)">
+                    <input id="bleEmuSpoof" type="checkbox" style="width:16px;height:16px;min-height:16px" /> Spoof MAC
+                  </label>
+                </div>
+                <div class="grid-2" style="margin-top:6px">
+                  <div class="field">
+                    <label>Remote Profile Name</label>
+                    <input id="bleProfName" type="text" value="My BLE Remote" placeholder="e.g. Bedroom Fan" />
+                  </div>
+                  <div class="field">
+                    <label>Button Label</label>
+                    <input id="bleProfBtnLabel" type="text" value="Power" placeholder="e.g. Speed 2 / Light" />
+                  </div>
+                </div>
+                <div class="row">
+                  <button id="bleBlastBtn" class="btn grow amber">⚡ Blast (Max)</button>
+                  <button id="bleSaveBtnProf" class="btn primary">💾 Save</button>
+                  <button id="bleEmuStartBtn" class="btn ghost">Loop</button>
+                  <button id="bleEmuStopBtn" class="btn danger">Stop</button>
+                </div>
+              </div>
+
+              <div class="card" data-seg="explore">
+                <div class="card-title">
+                  <span>GATT Explorer, Tag Radar &amp; HID</span>
+                  <span id="bleRadarBadge" class="badge nc">IDLE</span>
+                </div>
+                <div class="row">
+                  <input id="bleGattMac" type="text" placeholder="Target BLE MAC (AA:BB:CC:DD:EE:FF)" style="flex:1" />
+                  <button id="bleGattBtn" class="btn primary">GATT</button>
+                  <button id="bleTrackStartBtn" class="btn ghost">⌖ Track</button>
+                  <button id="bleTrackStopBtn" class="btn danger">■</button>
+                </div>
+                <div class="row">
+                  <input id="hidScriptInput" type="text" value="STRING Hello SharkOS" placeholder="DuckyScript e.g. STRING test" style="flex:1" />
+                  <button id="hidScriptBtn" class="btn amber">Run HID</button>
+                </div>
+                <div id="bleGattLog" class="terminal-box">GATT service/char values, RSSI Radar &amp; HID status appear here.</div>
+              </div>
+            </div>
+
+            <!-- Radio / nRF24 -->
+            <div id="sub-nrf" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">nRF24</h2><p>Activity on 2.4 GHz nRF24 channels 0–125. Needs the nRF24 module fitted.</p></header>
+              <div class="card">
+                <div class="card-title"><span>nRF24 2.4 GHz Channel Scanner (0–125)</span></div>
+                <div class="row">
+                  <button id="nrfStartBtn" class="btn primary grow">▶ Start nRF</button>
+                  <button id="nrfStopBtn" class="btn danger">■ Stop</button>
+                  <button id="nrfClearBtn" class="btn sm ghost">Clear</button>
+                </div>
+                <div class="chart-box">
+                  <canvas id="nrfChart"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <!-- Radio / LTE SDR (NoModem) -->
+            <div id="sub-lte" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">LTE SDR</h2><p>Find nearby cell towers and measure phone uplink power with the NoModem SDR.</p></header>
+              <div class="card">
+                <div class="card-title">
+                  <span>LTE SDR Cell Tower Scanner</span>
+                  <span id="ltePhaseBadge" class="badge nc">IDLE</span>
+                </div>
+                <div class="grid-2" style="margin-bottom:8px">
+                  <div class="field">
+                    <label>Scope</label>
+                    <select id="lteScopeSelect">
+                      <option value="single" selected>Single Band</option>
+                      <option value="selected">Selected Bands</option>
+                      <option value="all">All FDD Bands</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Window Cap (s)</label>
+                    <input id="lteWindowInput" type="number" min="5" max="120" value="30" />
+                  </div>
+                </div>
+                <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px" id="lteBandStrip">
+                  <button type="button" class="btn sm primary" data-lte-band="30">B30 ★</button>
+                  <button type="button" class="btn sm ghost" data-lte-band="1">B1</button>
+                  <button type="button" class="btn sm ghost" data-lte-band="2">B2</button>
+                  <button type="button" class="btn sm ghost" data-lte-band="3">B3</button>
+                  <button type="button" class="btn sm ghost" data-lte-band="7">B7</button>
+                  <button type="button" class="btn sm ghost" data-lte-band="25">B25</button>
+                  <button type="button" class="btn sm ghost" data-lte-band="66">B66</button>
+                  <button type="button" class="btn sm ghost" data-lte-band="70">B70</button>
+                </div>
+                <label class="row" style="gap:6px;font-size:12px;margin-bottom:8px">
+                  <input id="lteCycleCheck" type="checkbox" /> Continuous cycle (gap 0s, BLE returns between windows)
+                </label>
+                <div class="row">
+                  <button id="lteStartBtn" class="btn primary grow">▶ Scan Towers</button>
+                  <button id="lteStopBtn" class="btn danger">■ Stop</button>
+                  <button id="lteStatusBtn" class="btn ghost">↻ Status</button>
+                </div>
+                <div id="lteSummaryText" class="diag-detail" style="margin-top:8px">Ready. Radio briefly goes dark during scan, then BLE reconnects and flushes detected cells.</div>
+                <div id="lteCellsList" class="item-list" style="margin-top:8px">
+                  <div class="diag-detail">No LTE cells buffered yet. Tap Scan Towers (B30 ★ verified on silicon).</div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">
+                  <span>LTE Uplink Burst Power Sweep</span>
+                  <span id="lteUplinkBadge" class="badge nc">IDLE</span>
+                </div>
+                <div class="row" style="margin-bottom:8px">
+                  <select id="lteUplinkBand" style="flex:0 0 130px">
+                    <option value="30" selected>B30 UL (2305–2315)</option>
+                    <option value="2">B2 UL (1850–1910)</option>
+                    <option value="25">B25 UL (1850–1915)</option>
+                    <option value="7">B7 UL (2500–2570)</option>
+                  </select>
+                  <button id="lteUplinkBtn" class="btn primary grow">⚡ Scan Uplink Power</button>
+                </div>
+                <div class="chart-box">
+                  <canvas id="lteUplinkChart"></canvas>
+                </div>
+                <div id="lteUplinkMeta" class="diag-detail" style="margin-top:6px">Measures raw 16 MS/s I/Q RMS power (dBFS) across reachable LTE uplink bands.</div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">
+                  <span>Wi-Fi / BT Spectrum (SDR, relative dBFS)</span>
+                  <span id="sdrSpecBadge" class="badge nc">IDLE</span>
+                </div>
+                <div class="row band-chips" style="margin-bottom:6px">
+                  <button type="button" class="btn sm ghost" data-spec-preset="2400,2484,4">2.4G</button>
+                  <button type="button" class="btn sm ghost" data-spec-preset="2350,2360,1">B30</button>
+                  <button type="button" class="btn sm ghost" data-spec-preset="1930,1990,4">B2</button>
+                  <button type="button" class="btn sm ghost" data-spec-preset="2620,2690,4">B7</button>
+                  <button type="button" class="btn sm ghost" data-spec-preset="custom">Custom</button>
+                </div>
+                <div class="row" style="margin-bottom:6px;gap:6px">
+                  <input id="sdrSpecStart" type="number" min="1840" max="2779" value="2400" style="width:78px" title="Start MHz" />
+                  <input id="sdrSpecStop" type="number" min="1841" max="2780" value="2484" style="width:78px" title="Stop MHz" />
+                  <input id="sdrSpecStep" type="number" min="1" max="40" value="4" style="width:58px" title="Step MHz" />
+                  <button id="sdrSpecStartBtn" type="button" class="btn sm primary grow">▶ Sweep</button>
+                  <button id="sdrSpecStopBtn" type="button" class="btn sm danger">■</button>
+                </div>
+                <div id="sdrSpecMeta" class="diag-detail">Sweeps 2400–2484 MHz via esp_sdr through the radio arbiter (BLE briefly drops); renders on the power chart above.</div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">
+                  <span>NoModem Parity: Self-Test, Crystal &amp; Lock Meter</span>
+                </div>
+                <div class="row" style="margin-bottom:8px">
+                  <button id="lteSelftestBtn" type="button" class="btn ghost grow">Self-Test (30 cells)</button>
+                  <button id="lteXtalBtn" type="button" class="btn ghost grow">Crystal ppb</button>
+                </div>
+                <div class="row">
+                  <input id="lteLockMhz" type="number" step="0.1" value="2354.9" style="width:110px" />
+                  <button id="lteLockStartBtn" type="button" class="btn primary grow">Lock Meter</button>
+                  <button id="lteLockStopBtn" type="button" class="btn danger">■</button>
+                </div>
+                <div id="lteParityMeta" class="diag-detail" style="margin-top:6px">Self-test runs ~67s in radio-dark mode. Crystal ppb loads from NVS.</div>
+              </div>
+            </div>
+
+            <!-- Tools / NFC -->
+            <div id="sub-nfc" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">NFC</h2><p>Read, write and emulate NFC tags and bank cards with the PN532.</p></header>
+              <div class="tool-seg" role="tablist"><button type="button" role="tab" class="active" data-seg-btn="read">Read</button><button type="button" role="tab" class="" data-seg-btn="write">Write</button><button type="button" role="tab" class="" data-seg-btn="emulate">Emulate</button></div>
+              <div class="card" data-seg="read">
+                <div class="card-title"><span>Read a tag or card</span></div>
+                <div class="row">
+                  <button id="nfcStopBtn" class="btn danger" aria-label="Stop NFC">■ Stop</button>
+                  <button id="nfcStartBtn" class="btn primary grow">▶ Poll A/B/F</button>
+                </div>
+                <div class="row">
+                  <button id="nfcDumpBtn" class="btn ghost grow">Dump / EMV</button>
+                  <button id="nfcReaderBtn" class="btn ghost grow">Detective</button>
+                </div>
+                <button id="nfcExportBtn" class="btn sm ghost">Save last dump as .NFC</button>
+              </div>
+              <div class="card" data-seg="write">
+                <div class="card-title"><span>Write NDEF</span></div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Kind</label>
+                    <select id="nfcNdefKind">
+                      <option value="text">Text</option>
+                      <option value="uri">URL</option>
+                      <option value="wifi">Wi-Fi</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Wi-Fi password</label>
+                    <input id="nfcNdefPass" type="text" placeholder="only for Wi-Fi" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Content</label>
+                  <input id="nfcWriteText" type="text" placeholder="Text / URL / SSID..." />
+                </div>
+                <button id="nfcWriteBtn" class="btn amber">Write to tag</button>
+              </div>
+              <div class="card" data-seg="emulate">
+                <div class="card-title"><span>Emulate</span></div>
+                <div class="field">
+                  <label>UID (hex) or P2P text</label>
+                  <input id="nfcEmuText" type="text" placeholder="e.g. 04A1B2C3" />
+                </div>
+                <div class="row">
+                  <button id="nfcEmulateBtn" class="btn amber grow">Emulate UID</button>
+                  <button id="nfcP2pBtn" class="btn amber grow">P2P</button>
+                </div>
+              </div>
+              <div class="card" data-seg="emulate">
+                <div class="card-title">
+                  <span>Saved NFC tags</span>
+                  <button id="nfcClearSavedBtn" class="btn sm ghost">Clear</button>
+                </div>
+                <div id="nfcSavedList" class="item-list"></div>
+              </div>
+              <div id="nfcLog" class="terminal-box">Hold an ISO14443A/B, FeliCa, or EMV card near the PN532 antenna.</div>
+            </div>
+
+            <!-- Tools / IR -->
+            <div id="sub-ir" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">IR remote</h2><p>TV and AC remotes: send common codes, learn new ones, save them.</p></header>
+              <div class="card">
+                <div class="card-title"><span>Universal Remote &amp; IR Blaster (GPIO38 TX / GPIO39 RX)</span></div>
+                <div class="row">
+                  <button class="btn grow amber" data-ir-preset="tv_power">⏻ TV Power</button>
+                  <button class="btn grow amber" data-ir-preset="tv_mute">🔇 Mute</button>
+                  <button class="btn grow amber" data-ir-preset="tv_vol">🔊 Vol+</button>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Protocol</label>
+                    <select id="irProto">
+                      <option value="NEC">NEC</option>
+                      <option value="Samsung">Samsung</option>
+                      <option value="Sony">Sony</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Addr / Cmd (dec)</label>
+                    <input id="irCmdInput" type="text" value="0,66" placeholder="addr,cmd" />
+                  </div>
+                </div>
+                <div class="row">
+                  <button id="irSendBtn" class="btn grow amber">Send Custom IR</button>
+                  <button id="irSaveProfBtn" class="btn sm ghost">+ Profile</button>
+                  <button id="irLearnStartBtn" class="btn ghost">● Learn</button>
+                  <button id="irLearnStopBtn" class="btn danger">■</button>
+                </div>
+                <div id="irLog" class="terminal-box">Tap ● Learn and press any remote button toward GPIO39.</div>
+              </div>
+              <div class="card">
+                <div class="card-title">
+                  <span>Recorded IR Signals (Tap to Repeat)</span>
+                  <button id="irClearSavedBtn" class="btn sm ghost">Clear</button>
+                </div>
+                <div id="irSavedList" class="item-list"></div>
+              </div>
+            </div>
+
+            <!-- Tools / GPIO Bench -->
+            <div id="sub-gpio" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">GPIO &amp; scope</h2><p>Oscilloscope on GPIO 3, wave generator on GPIO 47, I2C scan, pin reads and sensors.</p></header>
+              <div class="card">
+                <div class="card-title"><span>Oscilloscope (ADC GPIO3)</span></div>
+                <div class="row">
+                  <button id="scopeStartBtn" class="btn primary grow">▶ Stream ADC</button>
+                  <button id="scopeStopBtn" class="btn danger">■ Stop</button>
+                </div>
+                <div class="chart-box">
+                  <canvas id="scopeChart"></canvas>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-title"><span>Wave / Signal Generator (GPIO47)</span></div>
+                <div class="row">
+                  <input id="waveFreqInput" type="number" value="1000" min="50" max="40000" style="flex:1" />
+                  <button id="waveStartBtn" class="btn primary">Start Hz</button>
+                  <button id="waveStopBtn" class="btn danger">Stop</button>
+                  <button id="waveSaveProfBtn" class="btn sm ghost">+ Profile</button>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-title"><span>I2C Bus, GPIO Pins &amp; Cell Scan</span></div>
+                <div class="row">
+                  <button id="i2cScanBtn" class="btn primary grow">I2C Scan</button>
+                  <button id="gpioReadBtn" class="btn grow ghost">Pin Read</button>
+                  <button id="cellScanBtn" class="btn ghost grow">Cell Info</button>
+                </div>
+                <div class="row">
+                  <button id="dhtReadBtn" class="btn ghost grow">DHT11</button>
+                  <button id="gpsReadBtn" class="btn ghost grow">GPS</button>
+                  <button id="gpioMonStartBtn" class="btn primary grow">▶ Mon</button>
+                  <button id="gpioMonStopBtn" class="btn danger">■</button>
+                </div>
+                <div id="gpioLog" class="terminal-box">Tap I2C Scan, Pin Read, DHT11, GPS, or Cell Info.</div>
+                <div id="cell-scan-output" class="terminal-box" style="margin-top:8px;font-size:12px">Tap Cell Info to read live Android TelephonyManager cells (works offline).</div>
+              </div>
+              <div class="card">
+                <div class="card-title"><span>Phone Accelerometer (Local, Works Offline)</span><span id="sensorReadout" class="badge">IDLE</span></div>
+                <div class="row">
+                  <button id="sensorStartBtn" class="btn primary grow">▶ Start Sensors</button>
+                  <button id="sensorStopBtn" class="btn danger">■ Stop</button>
+                </div>
+                <div class="chart-box">
+                  <canvas id="sensorChart"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tools / RF & Crypto Algorithms -->
+            <div id="sub-algo" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">RF &amp; crypto</h2><p>Encode, decode, hash and encrypt payloads before you send them.</p></header>
+              <div class="card">
+                <div class="card-title"><span>RF Analysis &amp; Crypto Workbench (Rust)</span></div>
+                <div class="split-2">
+                  <div style="display:flex;flex-direction:column;gap:8px">
+                    <div class="field">
+                      <label>Algorithm</label>
+                      <select id="algoSelect">
+                        <option value="algo-crc-recovery">CRC-32 (ISO-HDLC)</option>
+                        <option value="algo-entropy">Shannon Entropy</option>
+                        <option value="algo-fingerprint">Protocol Fingerprint</option>
+                        <option value="algo-fec-recover">Hamming(7,4) FEC Recovery</option>
+                        <option value="algo-mod-ranker">Modulation Ranker</option>
+                        <option value="algo-symbol-timing">Symbol Timing Estimator</option>
+                        <option value="algo-blind-rate">Blind Rate Estimator</option>
+                        <option value="algo-lora-detect">LoRa Preamble Detect</option>
+                        <option value="algo-repeater-detector">Repetition Detector</option>
+                        <option value="algo-aes128">AES-128 ECB Decrypt</option>
+                        <option value="algo-aes256">AES-256 CBC Decrypt</option>
+                        <option value="algo-des">DES ECB Decrypt</option>
+                        <option value="algo-3des">3DES EDE Decrypt</option>
+                        <option value="algo-blowfish">Blowfish ECB Decrypt</option>
+                        <option value="algo-rc4">RC4 Stream Cipher</option>
+                        <option value="algo-chacha20">ChaCha20 Stream Cipher</option>
+                        <option value="algo-xor">Repeating-Key XOR</option>
+                        <option value="algo-caesar">Caesar Cipher Decrypt</option>
+                        <option value="algo-vigenere">Vigenere Cipher Decrypt</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label>Hex Payload</label>
+                      <input id="algoHex" type="text" value="D3 91 53 48 41 52 4B" placeholder="Hex bytes" />
+                    </div>
+                    <div class="grid-2">
+                      <div class="field">
+                        <label>Text (opt)</label>
+                        <input id="algoText" type="text" placeholder="Plaintext" />
+                      </div>
+                      <div class="field">
+                        <label>Key / Shift</label>
+                        <input id="algoKey" type="text" value="shark" />
+                      </div>
                     </div>
                   </div>
+                  <div style="display:flex;flex-direction:column;gap:8px">
+                    <button id="algoRunBtn" class="btn primary">▶ Run Algorithm</button>
+                    <div id="algoOutput" class="terminal-box" style="min-height:132px">Tap ▶ Run Algorithm — Rust result appears here.</div>
+                  </div>
                 </div>
               </div>
+            </div>
+
+            <!-- Tools / Mini Apps & SD -->
+            <div id="sub-apps" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">Apps &amp; SD</h2><p>Pomodoro timer, password generator, ESP32 storage files and firmware update.</p></header>
+              <div class="split-2">
+                <div class="card">
+                  <div class="card-title">
+                    <span>Pomodoro Timer</span>
+                    <span id="pomoPhase" class="badge pass">FOCUS</span>
+                  </div>
+                  <div id="pomoDisplay" class="big-readout">25:00</div>
+                  <div class="row">
+                    <button id="pomoToggleBtn" class="btn primary grow">▶ Start</button>
+                    <button id="pomoResetBtn" class="btn ghost">Reset</button>
+                    <button id="pomoModeBtn" class="btn ghost">5m Break</button>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-title"><span>Crypto Password Generator</span></div>
+                  <div id="passDisplay" class="terminal-box" style="font-size:14px;text-align:center;color:var(--green)">Tap Generate</div>
+                  <div class="row">
+                    <input id="passLen" type="number" min="8" max="64" value="20" style="width:74px;flex:0 0 74px" />
+                    <button id="passGenBtn" class="btn primary grow">Generate</button>
+                    <button id="passCopyBtn" class="btn ghost">Copy</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-title"><span>Flash Storage &amp; Files (FFat)</span></div>
+                <div class="row">
+                  <button id="sdInfoBtn" class="btn primary grow">Stats</button>
+                  <button id="filesListBtn" class="btn ghost grow">List /</button>
+                  <button id="sdFormatBtn" class="btn danger">Format</button>
+                  <button id="sdFlashBtn" class="btn ghost">OTA .bin</button>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>File Path</label>
+                    <input id="filePathInput" type="text" value="/notes.txt" placeholder="/notes.txt" />
+                  </div>
+                  <div class="field">
+                    <label>Rename Dest</label>
+                    <input id="fileRenameInput" type="text" value="/notes2.txt" placeholder="/notes2.txt" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>File Content</label>
+                  <input id="fileContentInput" type="text" value="SharkOS log entry" placeholder="Text content to write" />
+                </div>
+                <div class="row">
+                  <button id="fileWriteBtn" class="btn primary grow">Write</button>
+                  <button id="fileReadBtn" class="btn ghost grow">Read</button>
+                  <button id="fileRenameBtn" class="btn ghost grow">Rename</button>
+                  <button id="fileDeleteBtn" class="btn danger">Del</button>
+                </div>
+                <div id="sdLog" class="terminal-box">Storage telemetry and file operations appear here.</div>
+              </div>
+            </div>
+
+            <!-- Tools / Capture File Inspector -->
+            <div id="sub-inspector" class="sub-pane">
+              <header class="tool-head"><h2 class="ds-display">File inspector</h2><p>Open a file from ESP32 storage and look inside it.</p></header>
+              <div class="card">
+                <div class="card-title">
+                  <span>Capture File Inspector</span>
+                  <span id="inspStatsBadge" class="badge nc">0 records</span>
+                </div>
+                <div class="row">
+                  <input id="inspFilePath" type="text" placeholder="Path to .ndjson capture file" style="flex:1" />
+                  <button id="inspBrowseBtn" class="btn sm ghost">Browse</button>
+                  <button id="inspLoadBtn" class="btn primary">Load</button>
+                </div>
+                <div class="field">
+                  <input id="inspFilterInput" type="text" placeholder="Filter by MAC, JOIN, DHCP, IP, SSID, MGMT, DATA, or hex..." />
+                </div>
+                <div id="inspList" class="item-list">
+                  <div class="diag-detail">Load a capture file recorded from the Joinable AP to inspect all auth, DHCP, and traffic entries.</div>
+                </div>
+                <div id="inspDetail" class="terminal-box" style="margin-top:6px">Tap any record above to inspect full details and hex/ASCII payload.</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== TAB 3: CAPTURES ==================== -->
+          <section id="tab-captures" class="tab-pane">
+            <div class="card">
+              <div class="card-title">
+                <span>Saved Profiles (1-Tap Replay)</span>
+              </div>
+              <div class="row" style="margin-bottom:8px">
+                <button id="homeSyncEspBtn" class="btn sm ghost grow">Sync → ESP</button>
+                <button id="homeLoadEspBtn" class="btn sm ghost grow">Load ← ESP</button>
+              </div>
+              <div id="homeProfilesList" class="item-list">
+                <div class="diag-detail">Save BLE Fan Remote buttons, Sub-GHz TX, IR, Wi-Fi beacons, or Waves as profiles for 1-tap replay.</div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-top:10px">
+              <div class="card-title"><span>Logs &amp; Captured Radio Data</span></div>
+              <div class="grid-2" style="gap:6px">
+                <button id="capJumpJammerBtn" type="button" class="btn sm ghost">Jammer Alert Log</button>
+                <button id="capJumpWifiApBtn" type="button" class="btn sm ghost">Wi-Fi AP Profiles</button>
+                <button id="capJumpIrBtn" type="button" class="btn sm ghost">IR Captures</button>
+                <button id="capJumpNfcBtn" type="button" class="btn sm ghost">NFC Tags</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== TAB 4: DEVICE (diagnostics + connection + integrations) ==================== -->
+          <section id="tab-device" class="tab-pane">
+            <div id="diagBanner" class="diag-banner idle">
+              <div>
+                <div id="diagTitle" style="font-family:var(--font-mono);font-size:13px;font-weight:800;color:var(--cyan)">AWAITING BOOT DIAGNOSTICS</div>
+                <div id="diagSubtitle" class="diag-detail">Connect over BLE — ESP32 pushes boot diag automatically</div>
+              </div>
+              <span id="diagOverallBadge" class="badge warn">WAIT</span>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <button id="diagRunBtn" class="btn primary">▶ Run Full Diag</button>
+              <button id="diagStatusBtn" class="btn ghost">Device Status</button>
+              <button id="sysInfoBtn" class="btn ghost">Sys Info</button>
+              <button id="sysRestartBtn" class="btn danger">Reboot</button>
+            </div>
+
+            <div class="card" style="margin:10px 0">
+              <div class="card-title">
+                <span>TX Power Control (NVS)</span>
+                <button id="txpRefreshBtn" type="button" class="btn sm ghost">↻ Load</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
+                <label class="row" style="gap:8px"><span style="width:74px">CC1101 #1</span><input id="txp-cc1101_1" type="range" min="-30" max="10" value="10" class="grow" /><span id="txp-val-cc1101_1" style="width:52px;text-align:right">10 dBm</span></label>
+                <label class="row" style="gap:8px"><span style="width:74px">CC1101 #2</span><input id="txp-cc1101_2" type="range" min="-30" max="10" value="10" class="grow" /><span id="txp-val-cc1101_2" style="width:52px;text-align:right">10 dBm</span></label>
+                <label class="row" style="gap:8px"><span style="width:74px">LoRa</span><input id="txp-lora" type="range" min="-9" max="22" value="14" class="grow" /><span id="txp-val-lora" style="width:52px;text-align:right">14 dBm</span></label>
+                <label class="row" style="gap:8px"><span style="width:74px">Wi-Fi</span><input id="txp-wifi" type="range" min="8" max="20" value="20" class="grow" /><span id="txp-val-wifi" style="width:52px;text-align:right">20 dBm</span></label>
+                <label class="row" style="gap:8px"><span style="width:74px">BLE</span><input id="txp-ble" type="range" min="-12" max="9" value="9" class="grow" /><span id="txp-val-ble" style="width:52px;text-align:right">9 dBm</span></label>
+                <label class="row" style="gap:8px"><span style="width:74px">nRF24</span><input id="txp-nrf24" type="range" min="0" max="3" value="3" class="grow" /><span id="txp-val-nrf24" style="width:52px;text-align:right">Lvl 3</span></label>
+              </div>
+            </div>
+
+            <div id="diagCards" class="diag-list">
+              <div class="diag-item">
+                <div><div class="diag-name">CC1101 Bidirectional RF</div><div class="diag-detail">1→2 &amp; 2→1 real packet match</div></div>
+                <span class="badge nc">WAIT</span>
+              </div>
+              <div class="diag-item">
+                <div><div class="diag-name">BLE Scan &amp; Emulator</div><div class="diag-detail">Real nearby devices + adv restore</div></div>
+                <span class="badge nc">WAIT</span>
+              </div>
+              <div class="diag-item">
+                <div><div class="diag-name">Wi-Fi 2.4 GHz Scan</div><div class="diag-detail">Live AP discovery</div></div>
+                <span class="badge nc">WAIT</span>
+              </div>
+              <div class="diag-item">
+                <div><div class="diag-name">NFC / LoRa / IR / ADC</div><div class="diag-detail">Shared SPI &amp; peripheral check</div></div>
+                <span class="badge nc">WAIT</span>
+              </div>
+            </div>
+
+            <div id="sysInfoBox" class="terminal-box hidden"></div>
+            <div class="card">
+              <div class="card-title"><span>Bluetooth Pairing &amp; Permissions</span></div>
+              <div class="diag-detail" id="cfgDeviceText">No SharkOS device selected</div>
+              <div class="row">
+                <button id="cfgPickDeviceBtn" class="btn primary grow">Choose Device</button>
+                <button id="cfgPairPinBtn" class="btn ghost">Pair (6942)</button>
+                <button id="cfgPermsBtn" class="btn ghost">Perms</button>
+              </div>
+              <div class="row" style="margin-top:6px">
+                <button id="cfgFlipperConnBtn" class="btn grow ghost">Connect Flipper (SharkFAP)</button>
+                <button id="cfgFlipperDiscBtn" class="btn danger">■</button>
+                <span id="flipperBridgeBadge" class="badge nc">IDLE</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">
+                <span>PostgreSQL Telemetry</span>
+                <span id="pgBadge" class="badge nc">OFF</span>
+              </div>
+              <div class="grid-2">
+                <div class="field"><label>Host / IP</label><input id="pg-host" type="text" placeholder="192.168.1.100" /></div>
+                <div class="field"><label>Port</label><input id="pg-port" type="number" value="5432" /></div>
+                <div class="field"><label>Database</label><input id="pg-database" type="text" placeholder="sharkos" /></div>
+                <div class="field"><label>Username</label><input id="pg-username" type="text" placeholder="postgres" /></div>
+              </div>
+              <div class="field"><label>Password</label><input id="pg-password" type="password" placeholder="••••••••" /></div>
+              <button id="pg-save" class="btn primary">Save &amp; Connect PG</button>
+            </div>
+
+            <div class="card">
+              <div class="card-title">
+                <span>MQTT + ESP32 Wi-Fi Bridge</span>
+                <span id="mqttBadge" class="badge nc">OFF</span>
+              </div>
+              <div class="grid-2">
+                <div class="field"><label>Wi-Fi SSID</label><input id="mqtt-wifi-ssid" type="text" placeholder="MyNetwork" /></div>
+                <div class="field"><label>Wi-Fi Pass</label><input id="mqtt-wifi-password" type="password" /></div>
+                <div class="field"><label>Broker IP</label><input id="mqtt-host" type="text" placeholder="192.168.1.112" /></div>
+                <div class="field"><label>Port</label><input id="mqtt-port" type="number" value="1883" /></div>
+                <div class="field"><label>Username</label><input id="mqtt-username" type="text" placeholder="sharkos" /></div>
+                <div class="field"><label>Password</label><input id="mqtt-password" type="password" /></div>
+              </div>
+              <div class="field"><label>Client ID</label><input id="mqtt-client-id" type="text" value="sharkos-1" /></div>
+              <button id="mqtt-save" class="btn primary">Save &amp; Push MQTT</button>
+            </div>
+
+            <div class="card">
+              <div class="card-title"><span>About SharkOS</span></div>
+              <div class="diag-detail">
+                Open-source ESP32-S3 + Android RF multi-tool.<br/>
+                Dual CC1101 · LLCC68 LoRa · PN532 NFC · BLE 5 · Wi-Fi.
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <!-- Failure receipt (DS 2.0): a command that didn't reach SharkOS, with a reason and a way out -->
+        <div class="receipt fail fail-receipt hidden" id="failReceipt" role="alert">
+          <span class="fail-icon" aria-hidden="true">!</span>
+          <div class="fail-body">
+            <b id="failTitle"></b>
+            <div id="failReason"></div>
+            <div class="row" style="margin-top:10px">
+              <button class="btn sm ghost" id="failRetry" type="button">Retry</button>
+              <button class="btn sm ghost" id="failPick" type="button">Choose device</button>
+              <button class="btn sm ghost" id="failDismiss" type="button" aria-label="Dismiss">✕</button>
+            </div>
+          </div>
         </div>
 
-        <!-- Middle panel: live packet log (only shown in sniffer mode) -->
-        <aside class="panels sniffer-mid-panel" id="sniffer-mid-panel">
-          <div style="display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid var(--bdr)">
-            <span style="color:var(--muted);font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;flex:1">▸ Packet Log</span>
-            <button id="recorder-clear" class="btn secondary">Clear</button>
-            <button id="recorder-save" class="btn">CSV</button>
-            <button id="recorder-save-db" class="btn" style="border-color:var(--accent-dim);color:var(--accent)">Save All</button>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
-            <span id="recorder-count" style="color:var(--muted);font-size:10px">0 packets</span>
-            <span id="recorder-size-warn" style="color:var(--string);font-size:10px;display:none">⚠ Storage large</span>
-          </div>
-          <div id="recorder-table-scroll" style="overflow:auto;flex:1;min-height:0">
-            <table id="recorder-table" style="width:100%;border-collapse:collapse;font-size:11px">
-              <thead><tr><th>Time</th><th>Freq</th><th>Mod</th><th>RSSI</th><th>Len</th><th>Data</th><th></th></tr></thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </aside>
-
-        <aside class="panels log-panel">
-          <div id="recorder-controls" style="display:none;flex-direction:column;gap:8px">
-            <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.1em;text-transform:uppercase;padding-bottom:6px;border-bottom:1px solid var(--bdr);margin-bottom:2px">▸ Settings</div>
-            <div style="display:flex;flex-direction:column;gap:8px">
-              <label style="color:var(--muted);font-size:13px;display:flex;flex-direction:column;gap:2px">Low MHz
-                <input id="sniffer-freq-low" type="number" value="400" step="0.5" style="width:100%;font-size:14px;padding:6px;min-height:36px;border-radius:6px;border:1px solid rgba(255,255,255,0.1);background:var(--bg-panel);color:var(--text)"/>
-              </label>
-              <label style="color:var(--muted);font-size:13px;display:flex;flex-direction:column;gap:2px">High MHz
-                <input id="sniffer-freq-high" type="number" value="433" step="0.5" style="width:100%;font-size:14px;padding:6px;min-height:36px;border-radius:6px;border:1px solid rgba(255,255,255,0.1);background:var(--bg-panel);color:var(--text)"/>
-              </label>
-              <label style="color:var(--muted);font-size:13px;display:flex;flex-direction:column;gap:2px">Mod (Radio 1)
-                <select id="sniffer-mod" style="width:100%;font-size:14px;padding:6px;min-height:36px;border-radius:6px;border:1px solid rgba(255,255,255,0.1);background:var(--bg-panel);color:var(--text)">
-                  <option value="AUTO" selected>Auto (try all)</option>
-                  <option value="OOK">OOK / ASK</option>
-                  <option value="2-FSK">2-FSK</option>
-                  <option value="GFSK">GFSK</option>
-                  <option value="MSK">MSK</option>
-                  <option value="LoRa">LoRa</option>
-                  <option value="NONE">None (disable radio)</option>
-                </select>
-              </label>
-              <label style="color:var(--muted);font-size:13px;display:flex;flex-direction:column;gap:2px">Mod (Radio 2)
-                <select id="sniffer-mod-two" style="width:100%;font-size:14px;padding:6px;min-height:36px;border-radius:6px;border:1px solid rgba(255,255,255,0.1);background:var(--bg-panel);color:var(--text)">
-                  <option value="AUTO">Auto (try all)</option>
-                  <option value="OOK">OOK / ASK</option>
-                  <option value="2-FSK" selected>2-FSK</option>
-                  <option value="GFSK">GFSK</option>
-                  <option value="MSK">MSK</option>
-                  <option value="LoRa">LoRa</option>
-                  <option value="NONE">None (disable radio)</option>
-                </select>
-              </label>
-              <label style="color:var(--muted);font-size:13px;display:flex;flex-direction:column;gap:2px">Min RSSI (dBm)
-                <input id="recorder-thresh" type="number" value="" placeholder="none" style="width:100%;font-size:14px;padding:6px;min-height:36px;border-radius:6px;border:1px solid rgba(255,255,255,0.1);background:var(--bg-panel);color:var(--text)"/>
-              </label>
-              <label style="color:var(--muted);font-size:13px;display:flex;flex-direction:row;align-items:center;gap:6px">
-                <input type="checkbox" id="recorder-hide-empty" checked style="width:16px;height:16px;cursor:pointer;accent-color:var(--accent)"/>
-                Hide empty (len=0)
-              </label>
-            </div>
-          </div>
-          <!-- Playback saved signals list -->
-          <div id="playback-controls" style="display:none;flex-direction:column;gap:8px">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <span style="color:var(--muted);font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase">▸ Saved Signals</span>
-              <button id="playback-refresh" class="btn secondary" style="font-size:11px;padding:4px 8px">Refresh</button>
-              <button id="playback-export-csv" class="btn" style="font-size:11px;padding:4px 8px">Export CSV</button>
-              <button id="playback-clear-db" class="btn secondary" style="font-size:11px;padding:4px 8px;color:#FF5722">Clear DB</button>
-              <span id="playback-count" style="color:var(--muted);font-size:11px">0 signals</span>
-            </div>
-            <div style="overflow:auto;max-height:300px">
-              <table id="playback-table" style="width:100%;border-collapse:collapse;font-size:11px">
-                <thead><tr><th>Time</th><th>Freq</th><th>Mod</th><th>RSSI</th><th>Len</th><th>Data</th><th>Actions</th></tr></thead>
-                <tbody></tbody>
-              </table>
-            </div>
-          </div>
-          <pre id="cell-scan-output" style="overflow:auto;background:transparent;color:var(--success);padding:8px;border-radius:6px;font-family:monospace"></pre>
-        </aside>
-      </section>
-
-      <!-- STATUS SCREEN: show results of status.info queries -->
-      <section id="status-screen" style="margin-top:14px" class="hidden" hidden=true>
-        <div class="panels" style="flex-direction:column;gap:12px;">
-          <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.1em;text-transform:uppercase;padding-bottom:8px;border-bottom:1px solid var(--bdr);margin-bottom:12px">▸ Device Status</div>
-          <div id="status-content" style="display:flex;flex-wrap:wrap;gap:12px;"></div>
+        <!-- Persistent activity bar: last command state + STOP, above the nav on every screen -->
+        <div class="activity-bar" id="activityBar" role="status" aria-live="polite">
+          <span class="chip" id="actChip">IDLE</span>
+          <span class="act-text" id="actText">No command yet</span>
+          <button class="btn sm danger" id="actStop" type="button" aria-label="Stop all device activity">STOP</button>
         </div>
-      </section>
-
-      <!-- SENSOR CHART (kept for compatibility with existing code) -->
-      <section id="sensor-panel" style="margin-top:14px" class="hidden" hidden=true>
-        <div class="panels">
-          <h3 style="margin-top:0;color:var(--muted)">Sensor Live (accelerometer)</h3>
-          <div id="chart-container" style="position:relative;flex:1;min-height:0"><canvas id="sensorChart" class="chart-canvas"></canvas></div>
         </div>
-      </section>
 
-      <!-- SETTINGS MENU -->
-      <section id="settings-menu" hidden=true>
-        <div style="padding:4px 0">
-
-          <!-- PostgreSQL Card -->
-          <div class="settings-card">
-            <h4>PostgreSQL Database</h4>
-            <div class="settings-grid">
-              <label class="settings-label">Host / IP
-                <input id="pg-host" class="settings-input" type="text" placeholder="192.168.1.100" autocomplete="off" />
-              </label>
-              <label class="settings-label">Port
-                <input id="pg-port" class="settings-input" type="number" value="5432" min="1" max="65535" />
-              </label>
-              <label class="settings-label">Database
-                <input id="pg-database" class="settings-input" type="text" placeholder="sharkos" autocomplete="off" />
-              </label>
-              <label class="settings-label">Username
-                <input id="pg-username" class="settings-input" type="text" placeholder="postgres" autocomplete="off" />
-              </label>
-              <label class="settings-label full">Password
-                <input id="pg-password" class="settings-input" type="password" placeholder="••••••••" autocomplete="new-password" />
-              </label>
-            </div>
-            <div class="settings-row">
-              <button id="pg-save" class="btn" style="font-size:13px;padding:6px 14px">Save &amp; Connect</button>
-              <button id="pg-test" class="btn secondary" style="font-size:13px;padding:6px 14px">Test</button>
-              <span id="pg-status-dot" class="status-dot"></span>
-              <span id="pg-status" style="color:var(--muted);font-size:12px"></span>
-            </div>
-          </div>
-
-          <!-- MQTT + WiFi Card -->
-          <div class="settings-card">
-            <h4>WiFi Network <span style="font-size:11px;color:var(--muted)">(for MQTT)</span></h4>
-            <div class="settings-grid">
-              <label class="settings-label">Network SSID
-                <input id="mqtt-wifi-ssid" class="settings-input" type="text" placeholder="MyNetwork" autocomplete="off" />
-              </label>
-              <label class="settings-label">WiFi Password
-                <input id="mqtt-wifi-password" class="settings-input" type="password" placeholder="" autocomplete="new-password" />
-              </label>
-            </div>
-            <h4 style="margin-top:12px">MQTT Broker</h4>
-            <div class="settings-grid">
-              <label class="settings-label">Broker Host / IP
-                <input id="mqtt-host" class="settings-input" type="text" placeholder="192.168.1.100" autocomplete="off" />
-              </label>
-              <label class="settings-label">Port
-                <input id="mqtt-port" class="settings-input" type="number" value="1883" min="1" max="65535" />
-              </label>
-              <label class="settings-label">Username <span style="font-size:10px">(optional)</span>
-                <input id="mqtt-username" class="settings-input" type="text" placeholder="" autocomplete="off" />
-              </label>
-              <label class="settings-label">Password <span style="font-size:10px">(optional)</span>
-                <input id="mqtt-password" class="settings-input" type="password" placeholder="" autocomplete="new-password" />
-              </label>
-              <label class="settings-label full">Client ID
-                <input id="mqtt-client-id" class="settings-input" type="text" placeholder="sharkos-1" autocomplete="off" />
-              </label>
-            </div>
-            <div class="settings-row">
-              <button id="mqtt-save" class="btn" style="font-size:13px;padding:6px 14px">Save &amp; Connect</button>
-              <button id="mqtt-test" class="btn secondary" style="font-size:13px;padding:6px 14px">Test</button>
-              <span id="mqtt-status-dot" class="status-dot"></span>
-              <span id="mqtt-status" style="color:var(--muted);font-size:12px"></span>
-            </div>
-          </div>
-
-          <!-- Info -->
-          <div style="color:var(--muted);font-size:11px;padding:4px 2px;line-height:1.6">
-            When connected, all scan results are logged in real-time.<br>
-            PostgreSQL tables: <code>wifi_packets</code>, <code>subghz_packets</code>, <code>bluetooth_packets</code><br>
-            MQTT topics: <code>sharkos/wifi/packets</code> &nbsp;·&nbsp; <code>sharkos/subghz/packets</code> &nbsp;·&nbsp; <code>sharkos/bluetooth/packets</code>
-          </div>
-
-        </div>
-      </section>
-
-      <!-- footer intentionally removed so it doesn't overlay charts -->
+        <!-- Bottom Navigation Bar (Portrait) / Side Rail (Landscape) -->
+        <nav class="nav-bar" aria-label="Main navigation">
+          <button class="nav-btn active" data-tab="home">
+            <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+            <span>Home</span>
+          </button>
+          <button class="nav-btn" data-tab="tools">
+            <svg viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/></svg>
+            <span>Tools</span>
+          </button>
+          <button class="nav-btn" data-tab="captures">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+            <span>Captures</span>
+          </button>
+          <button class="nav-btn" data-tab="device">
+            <svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 7h4M12 17v.01"/></svg>
+            <span>Device</span>
+          </button>
+        </nav>
+      </div>
     </div>
 
+    <!-- Transmit confirm sheet (DS 2.0): replays say what will go on air before it does -->
+    <div id="txConfirmModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="txConfirmTitle">
+      <div class="modal-sheet tx-sheet">
+        <div>
+          <p class="ds-label" style="margin:0;color:var(--amber)">● Will transmit</p>
+          <h2 id="txConfirmTitle" class="ds-display" style="margin:4px 0 0"></h2>
+        </div>
+        <dl id="txConfirmRows" class="tx-rows"></dl>
+        <div class="row">
+          <button id="txConfirmCancel" class="btn ghost" type="button">Cancel</button>
+          <button id="txConfirmSend" class="btn amber grow" type="button">Send</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- BLE Device Picker Bottom Sheet -->
+    <div id="bleModal" class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-sheet">
+        <div class="card-title">
+          <span>Select SharkOS Bluetooth Device</span>
+          <button id="bleModalClose" class="btn sm ghost">✕</button>
+        </div>
+        <select id="deviceSelect"></select>
+        <div id="devicePickerMsg" class="diag-detail">Tap Refresh to load paired Bluetooth devices.</div>
+        <div class="row">
+          <button id="refreshDeviceBtn" class="btn ghost grow">Refresh</button>
+          <button id="saveDeviceBtn" class="btn primary grow">Save &amp; Connect</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Connection Required Blocking Gate -->
+    <div id="connectGateModal" class="modal-backdrop" role="dialog" aria-modal="true" style="z-index:950">
+      <div class="modal-sheet">
+        <div class="card-title">
+          <span>Please Connect to SharkOS</span>
+          <span class="badge warn">OFFLINE</span>
+        </div>
+        <div id="connectGateText" class="diag-detail" style="margin-bottom:10px">
+          No active BLE connection. The app is auto-reconnecting in the background so it never freezes.
+        </div>
+        <div class="row" style="gap:6px">
+          <button id="connectGateOfflineBtn" type="button" class="btn ghost">Browse Offline</button>
+          <button id="connectGateBtn" type="button" class="btn primary grow">Connect BLE</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Device Identity Bottom Sheet -->
+    <div id="identityModal" class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-sheet">
+        <div class="card-title">
+          <span id="idModalTitle">Device Identity</span>
+          <button id="idModalClose" type="button" class="btn sm ghost">✕</button>
+        </div>
+        <div id="idModalMeta" class="terminal-box" style="margin-bottom:8px;font-size:12px"></div>
+        <div class="field">
+          <label for="idAliasInput">Custom Alias (saved locally)</label>
+          <input id="idAliasInput" type="text" placeholder="e.g. Front Gate Sensor" />
+        </div>
+        <div class="row" style="gap:6px">
+          <button id="idAliasClearBtn" type="button" class="btn ghost">Clear</button>
+          <button id="idAliasExportBtn" type="button" class="btn ghost">Export</button>
+          <button id="idAliasSaveBtn" type="button" class="btn primary grow">Save Alias</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- BLE Remote Add Button Bottom Sheet -->
+    <div id="bleAddBtnModal" class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-sheet">
+        <div class="card-title">
+          <span>Add Button to BLE Remote</span>
+          <button id="bleAddModalClose" class="btn sm ghost">✕</button>
+        </div>
+        <div id="bleAddPktPreview" class="diag-detail" style="word-break:break-all"></div>
+        <div class="field">
+          <label for="bleAddRemoteName">Remote Name</label>
+          <input id="bleAddRemoteName" type="text" value="My BLE Remote" placeholder="e.g. Living Room Fan" />
+        </div>
+        <div class="field">
+          <label for="bleAddButtonName">Button Name</label>
+          <input id="bleAddButtonName" type="text" placeholder="e.g. Power, Speed 1, Light..." />
+        </div>
+        <div class="row">
+          <button id="bleAddCancelBtn" class="btn ghost grow">Cancel</button>
+          <button id="bleAddConfirmBtn" class="btn primary grow">+ Add Button</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- BLE Remote Rename Bottom Sheet -->
+    <div id="bleRenameModal" class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-sheet">
+        <div class="card-title">
+          <span>Rename BLE Remote</span>
+          <button id="bleRenameModalClose" class="btn sm ghost">✕</button>
+        </div>
+        <div class="field">
+          <label for="bleRenameInput">New Remote Name</label>
+          <input id="bleRenameInput" type="text" placeholder="e.g. Bedroom Fan" />
+        </div>
+        <div class="row">
+          <button id="bleRenameCancelBtn" class="btn ghost grow">Cancel</button>
+          <button id="bleRenameConfirmBtn" class="btn primary grow">Save Name</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast"></div>
     <script type="module" src="/main.ts"></script>
   </body>
 </html>

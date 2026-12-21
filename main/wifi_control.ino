@@ -20,7 +20,7 @@
 #include "globals.h"
 #include "events.h"
 #include <WiFi.h>
-#include <BLEDevice.h>
+#include <BLE.h>
 
 // Hidden AP identity. The peer must know these; the SSID is never broadcast.
 #define SHARK_AP_SSID  "SharkOS-LINK"
@@ -79,11 +79,11 @@ void sharkLockTransport(int which) {
   } else if (which == XPORT_WIFI) {
     Serial.println("[WiFiCtrl] WiFi client paired first — disabling BLE until reboot");
     pairingMode = false; // stop the pairing-mode blink; we're "connected"
-    BLEAdvertising *adv = BLEDevice::getAdvertising();
-    if (adv) adv->stop();
+    BLEAdvertising adv = BLE.getAdvertising();
+    adv.stop();
     // Drop any half-open BLE link that has not yet paired.
     if (pServer && anyConnected) {
-      pServer->disconnect(pServer->getConnId());
+      for (auto &ci : pServer.getConnections()) pServer.disconnect(ci.getHandle());
     }
   }
 }
@@ -92,6 +92,11 @@ static void wifiCtrlStopServer() {
   if (ctrlClient) ctrlClient.stop();
   ctrlServer.end();
   ctrlStarted = false;
+}
+
+void wifiCtrlTeardownForSdr() {
+  wifiCtrlStopServer();
+  g_wifiClientConnected = false;
 }
 
 // ── Send a status/telemetry line to the WiFi control client (if any) ──────

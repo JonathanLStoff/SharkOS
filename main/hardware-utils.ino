@@ -7,11 +7,9 @@
 #include <Update.h>
 #include <vector>
 //#include "USB.h"
-#include "USBHIDKeyboard.h"
+// #include "USBHIDKeyboard.h"  // USB HID (BadUSB) disabled — see globals.h
 //#include <BleMouse.h>
-#include <BLEDevice.h>
-#include <BLEUtils.h>
-#include <BLEScan.h>
+#include <BLE.h>
 #include <WiFi.h>
 #include <IRremote.h>
 #include <Wire.h>
@@ -27,7 +25,7 @@
 
 //BleMouse mouse_ble("sharkos", "sharkos", 100);
 
-BLEServer *pServer;
+BLEServer pServer;
 
 // Headless UI stubs / placeholders (provide a single-instance dummy u8g2 and
 // simple menu/button placeholders so the firmware builds without a display.)
@@ -63,9 +61,10 @@ struct SnifferGraph;
 
 #include <Preferences.h>
 
-BLECharacteristic *pMenuChar;
-BLECharacteristic *pCmdChar;
-BLECharacteristic *pStatusChar;
+BLECharacteristic pMenuChar;
+BLECharacteristic pCmdChar;
+BLECharacteristic pStatusChar;
+volatile bool g_statusNotifyOn = false;
 
 Preferences prefs; // NVS storage
 bool paired = false;           // persistent auth flag
@@ -137,8 +136,8 @@ void sendRadioSignalOverBle(const RadioSignal &rs) {
   // Legacy JSON notify (kept for compatibility)
   String j = rs.toJson();
   if (pStatusChar && anyConnected) {
-    pStatusChar->setValue((uint8_t*)j.c_str(), j.length());
-    pStatusChar->notify();
+    pStatusChar.setValue((uint8_t*)j.c_str(), j.length());
+    pStatusChar.notify();
   } else {
     Serial.print("radio-signal-json: "); Serial.println(j);
   }
@@ -270,8 +269,8 @@ void send_protobuf_framed(const std::vector<uint8_t> &payload) {
     std::vector<uint8_t> buf;
     buf.insert(buf.end(), header, header+4);
     buf.insert(buf.end(), payload.begin(), payload.end());
-    pStatusChar->setValue((uint8_t*)buf.data(), buf.size());
-    pStatusChar->notify();
+    pStatusChar.setValue((uint8_t*)buf.data(), buf.size());
+    pStatusChar.notify();
   }
   // Always emit base64-framed string over Serial for Rust listener fallback
   // Format: PROTO:<base64_of_framed>
@@ -427,7 +426,8 @@ void runWifiBleScanTasks() {
       // int16_t scanNetworks(bool async = false, bool show_hidden = false, bool passive = false, uint32_t max_ms_per_chan = 300, uint8_t channel = 0, const char* ssid=nullptr, const uint8_t* bssid=nullptr);
       // If we only have the old signature available, we can't filter by channel easily. 
       // Assuming standard ESP32 core > 2.0:
-      int n = WiFi.scanNetworks(false, true, false, 300, wifi_scan_channel);
+      int n = WiFi.scanNetworks(false, true, false, 120, wifi_scan_channel);
+      last_scan_ms = millis();
 
       if (n >= 0) {
         for (int i = 0; i < n; ++i) {
@@ -490,47 +490,11 @@ void runWifiBleScanTasks() {
 }
 
 
-class ServerCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer* pServer) {
-    // If WiFi already won the transport lock, refuse BLE connections.
-    if (g_activeTransport == XPORT_WIFI) {
-      Serial.println("BLE connect refused — WiFi transport is active");
-      if (pServer) pServer->disconnect(pServer->getConnId());
-      return;
-    }
-    anyConnected = true;
-    Serial.println("BLE client connected");
-    // If already paired, exit pairing mode immediately so LED updates.
-    if (paired) pairingMode = false;
-    // print remote address if available (helps debugging mobile/OS bonding issues)
-    if (pServer && pServer->getConnId() >= 0) {
-      Serial.print("Connection id: "); Serial.println(pServer->getConnId());
-    }
-  }
-  void onDisconnect(BLEServer* pServer) {
-    anyConnected = false;
-    Serial.println("BLE client disconnected");
-    // Only re-advertise if WiFi hasn't taken over the device.
-    if (g_activeTransport != XPORT_WIFI) {
-      BLEDevice::startAdvertising();
-      Serial.println("BLE advertising restarted");
-    }
-  }
-};
+// v4.0: BLE server/characteristic callbacks are per-event lambdas set in deviceSetup()
+// (see below), not abstract classes. advertiseOnDisconnect(true) replaces the manual
+// re-advertise in the old onDisconnect.
 
 #include "events.h"
-
-class CommandCallbacks : public BLECharacteristicCallbacks {
-  void onWrite(BLECharacteristic *p) {
-    String s = p->getValue();
-    if (s.length() > 0) {
-      Serial.print("BLE Command received: ");
-      Serial.println(s);
-      // Forward to the central BLE->events wrapper (permitting pairing checks)
-      bluetooth_receive_command(s);
-    }
-  }
-};
 
 void handleBLECommand(const String &cmd); // forward (match prototype in events.h)
 void handleOngoingTasks(); // forward
@@ -540,7 +504,7 @@ void handleOngoingTasks(); // forward
 
 std::vector<blescanner_Device> blescanner_devices;
 int blescanner_selectedIndex = 0;
-BLEScan* blescanner_pBLEScan;
+BLEScan blescanner_pBLEScan;
 
 
 
@@ -587,9 +551,21 @@ ELECHOUSE_CC1101 cc1101_driver_1;
 SPIClass         cc1101_spi2(HSPI);   // SPI3 peripheral for CC1101 #2
 ELECHOUSE_CC1101 cc1101_driver_2;
 
-// LoRa module (LLCC68) — shares HSPI (SPI3) with CC1101 #2 (SCK=5 MISO=4 MOSI=6), different CS pin
-// LLCC68/SX126x Module args: CS, IRQ(DIO1), RST, BUSY, SPIClass
-Module lora_module(LORA_NSS, LORA_DIO1, LORA_RESET, LORA_BUSY, cc1101_spi2);
+// LoRa module (LLCC68) — shares HSPI (SPI3) with CC1101 #2 (SCK=5 MISO=4 MOSI=6), different CS pin.
+// Custom HAL adds 4.5 ms post-transaction settle because LORA_BUSY (GPIO 8) reads low/unwired on
+// this board, preventing back-to-back SPI commands from colliding with internal LLCC68 calibration/ramp.
+class SharkLoraHal : public ArduinoHal {
+public:
+  explicit SharkLoraHal(SPIClass &spiBus) : ArduinoHal(spiBus) {}
+  void spiEndTransaction() override {
+    ArduinoHal::spiEndTransaction();
+    ::delayMicroseconds(4500);
+  }
+};
+static SharkLoraHal lora_hal(cc1101_spi2);
+// Pass RADIOLIB_NC for DIO1 so RadioLib never reconfigures GPIO 48 (RGB_BUILTIN LED);
+// all LoRa TX/RX operations poll IRQ flags over HSPI per AGENTS.md Rule 4.
+Module lora_module(&lora_hal, LORA_NSS, RADIOLIB_NC, LORA_RESET, LORA_BUSY);
 LLCC68 lora(&lora_module);
 
 
@@ -648,6 +624,8 @@ void autoModeCheck() {
 
 
 
+
+void bleRebuildServer();
 
 void deviceSetup() {
 
@@ -791,7 +769,8 @@ void deviceSetup() {
       cc1101_driver_1.SpiStrobe(CC1101_SRES); // reset chip, no MISO wait
       delay(10);   // CC1101 needs ~300 µs; 10 ms is ample margin
 
-      // Configure chip (these write SPI registers — safe after SRES)
+      // Configure chip (load full SmartRF register defaults including MCSM0 FS_AUTOCAL)
+      cc1101_driver_1.RegConfigSettings();
       cc1101_driver_1.setCCMode(true);
       cc1101_driver_1.setGDO0(CC1101_1_GDO0);
       cc1101_driver_1.setMHZ(433.92);
@@ -948,52 +927,71 @@ void deviceSetup() {
     // BLE Server for app control
     Serial.println("deviceSetup: BLE init");
     delay(50); // yield to WDT
-    BLEDevice::init("SharkOS");
-    pServer = BLEDevice::createServer();
-    pServer->setCallbacks(new ServerCallbacks());
-    BLEService *pService = pServer->createService(BLE_SERVICE_UUID);
+    bleRebuildServer();
 
-    // Menu (read), Command (write), Status (notify)
-    pMenuChar = pService->createCharacteristic(BLE_MENU_CHAR_UUID, BLECharacteristic::PROPERTY_READ);
-    // accept both WRITE (with response) and WRITE_NO_RESPONSE from clients
-    pCmdChar = pService->createCharacteristic(BLE_CMD_CHAR_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
-    pStatusChar = pService->createCharacteristic(BLE_STATUS_CHAR_UUID, BLECharacteristic::PROPERTY_NOTIFY);
-
-    // attach BLE2902 descriptor so clients can enable notifications on the status char
-    pStatusChar->addDescriptor(new BLE2902());
-
-    // Initial menu value (JSON)
-    String menuJson = "{\"menu\":[\"CC1101 Read\",\"CC1101 Jam (disabled)\",\"LoRa Read\",\"LoRa Jam (disabled)\",\"IR Send\",\"NFC Read\"]}";
-    pMenuChar->setValue(menuJson);
-
-    pCmdChar->setCallbacks(new CommandCallbacks());
-
-    // Load persistent pairing state
+    // Load persistent pairing state (must be after start; do not notify with 0 clients)
     prefs.begin("sharkos", false);
     paired = prefs.getBool("paired", false);
     pairingMode = false;
     if (paired) {
       Serial.println("Device previously paired (auth found)");
-      // notify status
-      if (pStatusChar) { pStatusChar->setValue(String("paired:yes")); pStatusChar->notify(); }
+      if (pStatusChar) pStatusChar.setValue(String("paired:yes"));
     }
 
-    pService->start();
-    BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();
-    pAdvertising->addServiceUUID(BLE_SERVICE_UUID);
-    pAdvertising->start();
-    Serial.println("BLE advertising started");
-
-   
-
-     //////////////////nessesarry to activate modules or activate manually
-  
-  
-  
   // Load saved WiFi+MQTT config and start background connection (non-blocking)
   wifiMqttSetup();
 
   Serial.println("deviceSetup: COMPLETE");
+}
+
+void bleRebuildServer() {
+  BLE.begin("SharkOS");
+  BLE.setMTU(517);
+  pServer = BLE.createServer();
+  pServer.onConnect([](BLEServer &s, const BLEConnInfo &conn) {
+    if (g_activeTransport == XPORT_WIFI) {
+      Serial.println("BLE connect refused — WiFi transport is active");
+      s.disconnect(conn.getHandle());
+      return;
+    }
+    anyConnected = true;
+    Serial.println("BLE client connected");
+    if (paired) pairingMode = false;
+  });
+  pServer.onDisconnect([](BLEServer &s, const BLEConnInfo &conn, uint8_t reason) {
+    anyConnected = false;
+    Serial.println("BLE client disconnected");
+  });
+  pServer.advertiseOnDisconnect(true);
+
+  BLEService pService = pServer.createService(BLEUUID(BLE_SERVICE_UUID));
+  pMenuChar = pService.createCharacteristic(BLEUUID(BLE_MENU_CHAR_UUID),
+                BLEProperty::Read, BLEPermission::ReadOpen);
+  pCmdChar = pService.createCharacteristic(BLEUUID(BLE_CMD_CHAR_UUID),
+                BLEProperty::Write | BLEProperty::WriteNR, BLEPermission::WriteOpen);
+  pStatusChar = pService.createCharacteristic(BLEUUID(BLE_STATUS_CHAR_UUID),
+                BLEProperty::Read | BLEProperty::Notify, BLEPermission::ReadOpen);
+  pStatusChar.onSubscribe([](BLECharacteristic &c, const BLEConnInfo &conn, uint16_t subVal) {
+    g_statusNotifyOn = (subVal != 0);
+  });
+
+  String menuJson = "{\"menu\":[\"CC1101 Read\",\"CC1101 Jam (disabled)\",\"LoRa Read\",\"LoRa Jam (disabled)\",\"IR Send\",\"NFC Read\"]}";
+  pMenuChar.setValue(menuJson);
+
+  pCmdChar.onWrite([](BLECharacteristic &c, const BLEConnInfo &conn) {
+    String s = bleReadValue(c);
+    if (s.length() > 0) {
+      Serial.print("BLE Command received: ");
+      Serial.println(s);
+      bluetooth_receive_command(s);
+    }
+  });
+
+  pServer.start();
+  BLEAdvertising pAdvertising = BLE.getAdvertising();
+  pAdvertising.addServiceUUID(BLEUUID(BLE_SERVICE_UUID));
+  pAdvertising.start(0);
+  Serial.println("BLE advertising started");
 }
 
 // Example helper: send a small test RadioSignal via first CC1101
