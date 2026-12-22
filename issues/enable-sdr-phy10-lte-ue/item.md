@@ -2,7 +2,7 @@
 created: 2026-12-22
 updated: 2026-12-22
 type: feature
-status: open
+status: testing
 priority: low
 epic: epic-sdr-lte-spectrum
 related: ['@sdr-component-port']
@@ -31,7 +31,7 @@ Re-integrate the excluded `phy10` and `lte_ue` components from `external/NoModem
 
 ## Acceptance Criteria
 
-- [ ] `phy10` and `lte_ue` added to `main/CMakeLists.txt` and linked with zero errors
-- [ ] Image fits comfortably inside the 5 MB `factory` app partition with healthy free DIRAM
-- [ ] Flashed to `COM4` and `diag.run` reports `overall: pass`
+- [x] `phy10` and `lte_ue` added to `main/CMakeLists.txt` and linked with zero errors
+- [x] Image fits comfortably inside the 5 MB `factory` app partition with healthy free DIRAM
+- [x] Flashed to `COM4` and `diag.run` reports `overall: pass`
 - [ ] `cell.selftest` / `cell.scan.status` continue to work without regression

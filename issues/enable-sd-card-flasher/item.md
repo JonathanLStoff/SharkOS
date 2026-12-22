@@ -2,7 +2,7 @@
 created: 2026-12-22
 updated: 2026-12-22
 type: feature
-status: open
+status: in-progress
 priority: normal
 epic: epic-planned-sd-system-apps
 related: ['@planned-sd-file-manager']

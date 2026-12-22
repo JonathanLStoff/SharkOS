@@ -14,7 +14,7 @@ idf_component_register(
   SRCS "app_sketch.cpp" "ELECHOUSE_CC1101_SRC_DRV.cpp" "disrupt-stubs.cpp" "sdr_arbiter.cpp" "sdr_cell_buffer.cpp" "sdr_tx_interlock.cpp" "sdr_tx.cpp" "tx_power.cpp" "gov_sig.cpp" ${CELL_SCAN_SRCS}
   INCLUDE_DIRS "."
   REQUIRES arduino-esp32 fatfs wear_levelling Adafruit_PN532 Adafruit_BusIO ArduinoJson IRremote PubSubClient RF24 RadioLib
-           esp_sdr sdr_os lte_phy board_xtal esp_timer)
+           esp_sdr sdr_os lte_phy board_xtal phy10 lte_ue esp_timer)
 
 target_include_directories(${COMPONENT_LIB} PRIVATE "${CELL_SCAN_DIR}" "${NOMODEM_DIR}/components/lte_phy")
 set_source_files_properties(

@@ -16,6 +16,15 @@ import urllib.parse
 import urllib.request
 
 
+# Logins live in ~/.config/env/secrets (KEY=VALUE lines); real environment variables win.
+SECRETS = os.path.expanduser("~/.config/env/secrets")
+if os.path.exists(SECRETS):
+    with open(SECRETS, encoding="utf-8") as f:
+        for line in f:
+            key, eq, value = line.strip().partition("=")
+            if eq and not key.startswith("#"):
+                os.environ.setdefault(key, value)
+
 HA_URL = os.environ["HA_URL"].rstrip("/")
 HA_USER = os.environ["HA_USER"]
 HA_PASS = os.environ["HA_PASS"]

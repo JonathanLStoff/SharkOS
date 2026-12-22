@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharkOS: a pocket radio lab</title>
+<meta name="description" content="See, record and replay the signals around you with an ESP32-S3 and an Android phone.">
+<link rel="icon" href="../android/rust_ui/icons/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;700&family=Space+Grotesk:wght@700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#030806;--s0:#08120d;--s1:#0e1c15;--line:#1a3326;--hi:#4a8566;--g:#3dff8f;--am:#ffb02e;--ink:#d9f7e6;--dim:#8fbaa2;--mono:'JetBrains Mono',Consolas,monospace;--disp:'Space Grotesk',system-ui,sans-serif}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Inter,system-ui,sans-serif}
+a{color:var(--g)}
+:focus-visible{outline:2px solid var(--g);outline-offset:3px;border-radius:6px}
+img{display:block;max-width:100%;height:auto}
+nav{position:sticky;top:0;z-index:2;background:#030806e8;backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+nav div{max-width:1160px;margin:auto;padding:14px 24px;display:flex;gap:24px;align-items:center;overflow-x:auto;font:14px var(--mono)}
+nav a{color:var(--dim);text-decoration:none;white-space:nowrap}
+nav a:hover{color:var(--g)}
+nav a:first-child{color:var(--g);font-weight:700;margin-right:auto}
+main{max-width:1160px;margin:auto;padding:0 24px 80px}
+section{padding-top:96px}
+h1,h2,h3{font-family:var(--disp);line-height:1.1;text-wrap:balance;margin:0}
+h1{font-size:clamp(38px,6.4vw,72px);letter-spacing:-.03em}
+h2{font-size:clamp(30px,4vw,44px);letter-spacing:-.02em;margin-bottom:14px}
+h3{font-size:21px;margin:18px 0 6px}
+p{margin:0;max-width:62ch;color:var(--dim)}
+.banner{margin-top:28px;border:1px solid var(--line);border-radius:24px;width:100%}
+.intro{display:grid;grid-template-columns:1.1fr 1fr;gap:56px;align-items:center;padding-top:64px}
+.intro p{font-size:20px;margin:22px 0 30px}
+.intro .note{font-size:16px;margin:12px 0 0}.note b{color:var(--ink)}
+.btn{display:inline-block;padding:13px 22px;border-radius:12px;font-weight:600;text-decoration:none;border:1px solid var(--hi);color:var(--ink);margin:0 8px 10px 0}
+.btn.go{background:var(--g);border-color:var(--g);color:#031208}
+.fan{display:flex;justify-content:center}
+.fan img{width:46%;filter:drop-shadow(0 24px 40px #000)}
+.fan img:first-child{transform:rotate(-5deg) translate(12%,4%)}
+.fan img:last-child{transform:rotate(4deg) translate(-6%,-2%)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:40px 24px;margin-top:36px}
+.grid p{font-size:16px}
+.frame{border:1px solid var(--line);border-radius:20px;overflow:hidden;margin-top:28px}
+.scroll{overflow-x:auto}.scroll img{min-width:860px;width:100%}
+figure{margin:0}figcaption{color:var(--dim);font-size:15px;margin-top:12px}
+.warn{border:1px solid var(--am);background:#2e1f05;color:var(--ink);border-radius:14px;padding:16px 20px;margin-top:24px;max-width:none}
+table{border-collapse:collapse;width:100%;min-width:620px;font-size:15px}
+th,td{text-align:left;padding:12px 18px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}th{color:var(--g);font:700 13px var(--mono);background:var(--s1)}td{background:var(--s0)}td+td{font-family:var(--mono);font-size:14px;color:var(--dim)}
+pre{margin:14px 0 0;padding:20px;background:var(--s0);border:1px solid var(--line);border-radius:14px;overflow-x:auto;font:14px/1.7 var(--mono);color:var(--g)}
+h3.sub{margin-top:36px}ul{color:var(--dim);max-width:75ch;padding-left:20px;margin:12px 0 0}ul li{margin:8px 0}ul b,ol b{color:var(--ink)}.fix td+td{font-family:inherit;font-size:15px}
+ol{list-style:none;counter-reset:n;padding:0;margin:32px 0 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 32px}
+ol li{counter-increment:n}ol h3::before{content:counter(n) ". ";color:var(--g)}
+code{font-family:var(--mono);color:var(--ink);font-size:.92em}pre code{color:inherit;font-size:inherit}
+footer{border-top:1px solid var(--line);margin-top:96px;padding-top:28px}footer p{font-size:15px;max-width:80ch}
+@media(max-width:900px){.intro,ol{grid-template-columns:minmax(0,1fr)}.grid{grid-template-columns:repeat(2,1fr)}section{padding-top:72px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<nav aria-label="Page"><div><a href="#top">SharkOS</a><a href="#tools">Tools</a><a href="#hardware">Hardware</a><a href="#wiring">Wiring</a><a href="#start">Get started</a><a href="#how">How it works</a></div></nav>
+<main id="top">
+<img class="banner" src="readme/hero.svg" width="1200" height="380" alt="SharkOS, a pocket radio lab: ESP32-S3 + Android">
+<div class="intro">
+<div><h1>See, record and replay the signals around you.</h1>
+<p>SharkOS turns an ESP32-S3 and a handful of radio boards into a lab you drive from your Android phone.</p>
+<a class="btn go" href="#start">Build one</a>
+<p class="note"><b>No root needed.</b> The app runs on a normal, unrooted Android phone.</p>
+<p class="note"><b>Laptop version in the works.</b> You'll host the page locally and use SharkOS from your laptop, so it won't be limited to the Android app.</p></div>
+<div class="fan"><img src="readme/app-home.webp" width="540" height="1150" alt="Home screen with a card for each radio module"><img src="readme/app-spectrum.webp" width="540" height="1150" alt="Sub-GHz spectrum and waterfall from both CC1101 radios"></div>
+</div>
+
+<section id="tools"><h2>One app for every radio</h2><p>These are real screenshots, taken from a phone connected to the board shown below.</p>
+<div class="grid">
+<div><img loading="lazy" src="readme/app-subghz.webp" width="540" height="1150" alt="Live 902 to 928 MHz sweep"><h3>Sub-GHz</h3><p>Live spectrum and waterfall across the 315, 433, 868 and 915 MHz bands.</p></div>
+<div><img loading="lazy" src="readme/app-sniffer.webp" width="540" height="1150" alt="Packet sniffer and inspector"><h3>Sniffer</h3><p>Record packets, read them as hex, bits or text, then replay them.</p></div>
+<div><img loading="lazy" src="readme/app-wifi.webp" width="540" height="1150" alt="Wi-Fi scanner"><h3>Wi-Fi</h3><p>Scan networks, capture frames, and see which clients use which router.</p></div>
+<div><img loading="lazy" src="readme/app-nfc.webp" width="540" height="1150" alt="NFC reader"><h3>NFC</h3><p>Read, write and emulate tags with the PN532.</p></div>
+<div><img loading="lazy" src="readme/app-lte.webp" width="540" height="1150" alt="LTE cell tower scanner"><h3>LTE SDR</h3><p>Find nearby cell towers using only the ESP32's own radio.</p></div>
+<div><img loading="lazy" src="readme/app-jammer.webp" width="540" height="1150" alt="Jammer guard"><h3>Jammer guard</h3><p>Watches the bands and alerts you when something is jamming them.</p></div>
+<div><img loading="lazy" src="readme/app-ir.webp" width="540" height="1150" alt="Infrared remote"><h3>IR remote</h3><p>Send common TV codes, or learn and save your own remotes.</p></div>
+<div><img loading="lazy" src="readme/app-gpio.webp" width="540" height="1150" alt="Oscilloscope and GPIO tools"><h3>Bench tools</h3><p>Oscilloscope, wave generator, I²C scan and pin reads.</p></div>
+</div></section>
+
+<section id="hardware"><h2>The hardware</h2><p>An ESP32-S3, two CC1101 radios, a LoRa module and an NFC reader in a 3D-printed case.</p>
+<figure><img class="frame" src="readme/hardware.jpg" width="1600" height="1200" alt="A working SharkOS build: ESP32-S3 in a 3D-printed case with four antennas and a red PN532 NFC board"><figcaption>The ESP32-S3 is on the left. The red board in front is the PN532 NFC reader.</figcaption></figure></section>
+
+<section id="wiring"><h2>Wiring</h2><p>Two shared SPI buses carry the radios. Each module then gets its own select and interrupt pins.</p>
+<div class="frame scroll" tabindex="0" role="region" aria-label="Wiring diagram"><img src="readme/wiring.drawio.svg" alt="Wiring diagram. The pin table below lists the same connections."></div>
+<p class="warn"><strong>Use 3.3 V</strong> for the CC1101, LLCC68 and nRF24; 5 V can destroy them. Join every ground, and fit the antennas before you transmit.</p>
+<div class="frame scroll" tabindex="0" role="region" aria-label="Pin table"><table><thead><tr><th scope="col">Module</th><th scope="col">Module pin → GPIO</th></tr></thead><tbody>
+<tr><td>CC1101 #1</td><td>SCK → 12, MISO → 13, MOSI → 11, CS → 14, GDO0 → 1, GDO2 → 16</td></tr>
+<tr><td>PN532</td><td>SCK → 12, MISO → 13, MOSI → 11, SS → 10, IRQ → 7, RST → 21</td></tr>
+<tr><td>CC1101 #2</td><td>SCK → 5, MISO → 4, MOSI → 6, CS → 17, GDO0 → 2, GDO2 → 9</td></tr>
+<tr><td>LLCC68</td><td>SCK → 5, MISO → 4, MOSI → 6, NSS → 45, RST → 46, BUSY → 8, DIO1 → 48, TXEN → 18, RXEN → 15</td></tr>
+<tr><td>nRF24 (optional)</td><td>SCK → 12, MISO → 13, MOSI → 11, CSN → 10, CE → 9</td></tr>
+<tr><td>Bench</td><td>IR LED → 38, IR receiver → 39, scope in → 3, wave out → 47, I²C SDA → 41, I²C SCL → 42</td></tr>
+</tbody></table></div></section>
+
+<section id="start"><h2>Get started</h2><p>These steps work on Windows and macOS. On Windows, run them in Git Bash.</p>
+<h3 class="sub">Before you begin</h3>
+<ul><li><b>Hardware:</b> a wired board, a USB data cable, and a phone with Android 7 or later. It does not need to be rooted.</li>
+<li><b>Install yourself:</b> Git, Make, Python 3, <a href="https://arduino.github.io/arduino-cli/latest/installation/">Arduino CLI</a>, Java 17, and the <a href="https://developer.android.com/studio">Android SDK</a> with its command-line tools.</li>
+<li><b>Set two variables:</b> <code>ANDROID_HOME</code> to your SDK folder and <code>JAVA_HOME</code> to Java 17.</li></ul>
+<ol>
+<li><h3>Get the code</h3><p>Then install Rust, the Tauri CLI, the Android NDK and the app's packages.</p><pre><code>git clone --recursive https://github.com/JonathanLStoff/SharkOS.git
+cd SharkOS
+make install</code></pre></li>
+<li><h3>Flash the board</h3><p>Plug it in over USB. The first two commands are only needed once.</p><pre><code>arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+make deps
+make flash</code></pre></li>
+<li><h3>Test the board</h3><p>This runs the hardware checks from your PC. A module you haven't fitted won't pass.</p><pre><code>make hw-test</code></pre></li>
+<li><h3>Install the app</h3><p>Turn on USB debugging, connect the phone, and accept the prompt on its screen.</p><pre><code>make apk-run</code></pre></li>
+<li><h3>Pair</h3><p>Pair with <b>SharkOS</b> in Android's Bluetooth settings, using PIN <code>6942</code> if asked. In the app, open <b>Device</b>, tap <b>Choose Device</b>, then <b>Refresh</b>, pick SharkOS and tap <b>Save &amp; Connect</b>.</p></li>
+<li><h3>Try a scan</h3><p>Open <b>Tools</b>, choose <b>Sub-GHz</b>, pick a band and tap <b>Scan</b>. Press a remote for that band near the antenna and watch for a peak.</p></li>
+</ol>
+<div class="frame scroll" tabindex="0" role="region" aria-label="Boot sequence"><img src="readme/boot-sequence.drawio.svg" alt="Boot sequence: power on, self-test, pair, ready, with the LED colour for each step"></div>
+<h3 class="sub">If something goes wrong</h3>
+<div class="frame scroll" tabindex="0" role="region" aria-label="Troubleshooting"><table class="fix"><thead><tr><th scope="col">Problem</th><th scope="col">Fix</th></tr></thead><tbody>
+<tr><td>No serial port detected</td><td>Use a USB data cable, or name the port: <code>make flash PORT=COM4</code></td></tr>
+<tr><td>Upload doesn't start</td><td>Hold BOOT, tap RST, release BOOT, then run <code>make flash</code> again</td></tr>
+<tr><td>A module fails its check</td><td>Recheck its wires, 3.3 V and ground. Set the PN532 switches to SPI</td></tr>
+<tr><td>SharkOS isn't in the app's list</td><td>Pair it in Android's Bluetooth settings first, then tap Refresh</td></tr>
+<tr><td>Solid red light</td><td>The last boot crashed. Unplug the board and plug it back in</td></tr>
+</tbody></table></div></section>
+
+<section id="how"><h2>How it works</h2><p>The phone connects over Bluetooth or a hidden Wi-Fi link. The firmware takes turns on the shared buses so the radios don't corrupt each other.</p>
+<div class="frame scroll" tabindex="0" role="region" aria-label="Architecture diagram"><img src="readme/architecture.drawio.svg" alt="The Android app talks to the ESP32-S3 over Bluetooth or hidden Wi-Fi, and the ESP32-S3 drives the radios"></div></section>
+
+<footer><p>Licensed under AGPL-3.0. Only transmit on frequencies you are allowed to use, and only test devices you own or have permission to test.</p></footer>
+</main>
+</body>
+</html>

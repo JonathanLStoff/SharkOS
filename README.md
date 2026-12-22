@@ -1,243 +1,213 @@
-# SharkOS
+<div align="center">
 
-<img width="160" height="160" alt="SharkOS icon" src="android/rust_ui/icons/icon.png" />
+<img src="docs/readme/hero.svg" width="100%" alt="SharkOS, a pocket radio lab: ESP32-S3 + Android" />
 
-SharkOS is an Android companion app + ESP32 firmware that provides a compact, mobile‑first toolbox for scanning, logging and interacting with radio and sensor hardware. The Android application (Tauri + web UI + Rust backend) pairs with an ESP32-based device (firmware in `main/`) over Bluetooth to perform scans, stream sensors, and control device features.
+**[Tools](#one-app-for-every-radio) · [Hardware](#the-hardware) · [Wiring](#wiring) · [Get started](#get-started) · [How it works](#how-it-works) · [Logging](#send-packets-to-your-own-server)**
 
-This repository contains:
-- `android/rust_ui/` — Android app (frontend + Rust JNI/helpers)
-- `main/` — ESP32 firmware (Arduino `.ino` files)
+<img src="docs/readme/intro.webp" width="100%" alt="See, record and replay the signals around you. SharkOS turns an ESP32-S3 and a handful of radio boards into a lab you drive from your Android phone." />
 
----
+</div>
 
-## Features
+**No root needed.** The app runs on a normal, unrooted Android phone.
 
-Core functionality
-- BLE device picker, bonding and connection flow
-- BLE scanning and device listing
-- Wi‑Fi network scanning and a Wi‑Fi packet sniffer (promiscuous mode)
-- nRF (2.4 GHz) channel analysis and visualization
-- IR receive & save remote signals
-- NFC read (PN532)
-- HID / BadUSB demo and HID script execution
-- SD card file browser (list, rename, delete)
-- Mini apps and utilities (oscilloscope stubs, games, tools)
-- Persistent saved device and runtime permission handling on Android
+**Laptop version in the works.** You'll host the page locally and use SharkOS from your laptop, so it won't be limited to the Android app.
 
-Notes
-- Several features are under active development — see project TODOs.
+## One app for every radio
 
----
+These are real screenshots, taken from a phone connected to the board shown below.
 
-## Getting started
+<table>
+<tr>
+<td width="25%" align="center"><img src="docs/readme/app-subghz.webp" alt="Live 902 to 928 MHz sweep" /></td>
+<td width="25%" align="center"><img src="docs/readme/app-sniffer.webp" alt="Packet sniffer and inspector" /></td>
+<td width="25%" align="center"><img src="docs/readme/app-wifi.webp" alt="Wi-Fi scanner" /></td>
+<td width="25%" align="center"><img src="docs/readme/app-nfc.webp" alt="NFC reader" /></td>
+</tr>
+<tr valign="top">
+<td><b>Sub-GHz</b><br/>Live spectrum and waterfall across the 315, 433, 868 and 915 MHz bands.</td>
+<td><b>Sniffer</b><br/>Record packets, read them as hex, bits or text, then replay them. Opens and saves <code>.sub</code> files.</td>
+<td><b>Wi-Fi</b><br/>Scan networks and channels, capture frames, and see which clients use which router.</td>
+<td><b>NFC</b><br/>Read, write and emulate tags with the PN532.</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/readme/app-lte.webp" alt="LTE cell tower scanner" /></td>
+<td align="center"><img src="docs/readme/app-jammer.webp" alt="Jammer guard" /></td>
+<td align="center"><img src="docs/readme/app-ir.webp" alt="Infrared remote" /></td>
+<td align="center"><img src="docs/readme/app-gpio.webp" alt="Oscilloscope and GPIO tools" /></td>
+</tr>
+<tr valign="top">
+<td><b>LTE SDR</b><br/>Find nearby cell towers using only the ESP32's own radio.</td>
+<td><b>Jammer guard</b><br/>Watches the bands and alerts you when something is jamming them.</td>
+<td><b>IR remote</b><br/>Send common TV codes, or learn and save your own remotes.</td>
+<td><b>Bench tools</b><br/>Oscilloscope, wave generator, I²C scan and pin reads.</td>
+</tr>
+</table>
 
-Prerequisites
-- Node.js + npm
-- Rust toolchain (stable)
-- Android SDK/NDK and Java 17
-- A physical Android device (ADB) for APK install
-- ESP32 (ESP32‑S3 recommended) for firmware testing
+It also records and replays **Bluetooth** remotes, and works with **Home Assistant**.
 
-Build & install Android APK
+## The hardware
+
+<img src="docs/readme/hardware.jpg" width="100%" alt="A working SharkOS build: ESP32-S3 in a 3D-printed case with four antennas and a red PN532 NFC board" />
+
+<sub>A working build. The ESP32-S3 is on the left, the red board in front is the PN532 NFC reader, and the other radios sit inside the printed case.</sub>
+
+| Part | Used for | Needed? |
+|---|---|---|
+| ESP32-S3 **N16R8** (16 MB flash, 8 MB PSRAM) | Brain, Wi-Fi, Bluetooth, LTE scan | Yes |
+| 2 × CC1101 | Sub-GHz receive and transmit | For Sub-GHz |
+| LLCC68 module with TXEN / RXEN pins | LoRa | For LoRa |
+| PN532, set to SPI mode | NFC | For NFC |
+| IR LED and IR receiver | Remotes | For IR |
+| nRF24L01+ | 2.4 GHz channel activity | Optional |
+
+## Wiring
+
+<img src="docs/readme/wiring.drawio.svg" width="100%" alt="Wiring diagram. The pin table below lists the same connections." />
+
+> [!WARNING]
+> Power the CC1101, LLCC68 and nRF24 from **3.3 V**; 5 V can destroy them. Join every ground, and fit the antennas before you transmit.
+
+<details>
+<summary><b>Pin table</b></summary>
+
+| Module | Connections (module pin → GPIO) |
+|---|---|
+| CC1101 #1 | SCK → 12, MISO → 13, MOSI → 11, CS → 14, GDO0 → 1, GDO2 → 16 |
+| PN532 | SCK → 12, MISO → 13, MOSI → 11, SS → 10, IRQ → 7, RST → 21 |
+| CC1101 #2 | SCK → 5, MISO → 4, MOSI → 6, CS → 17, GDO0 → 2, GDO2 → 9 |
+| LLCC68 | SCK → 5, MISO → 4, MOSI → 6, NSS → 45, RST → 46, BUSY → 8, DIO1 → 48, TXEN → 18, RXEN → 15 |
+| nRF24 (optional) | SCK → 12, MISO → 13, MOSI → 11, CSN → 10, CE → 9 |
+| Bench | IR LED → 38, IR receiver → 39, scope in → 3, wave out → 47, I²C SDA → 41, I²C SCL → 42 |
+
+The pins are set in [`main/globals.h`](main/globals.h). Leave GPIO 19/20 (USB) and 33–37 (PSRAM) unconnected.
+
+</details>
+
+The diagrams are editable: open any `.drawio.svg` in [draw.io](https://app.diagrams.net).
+
+## Get started
+
+These steps work on Windows and macOS. On Windows, run them in **Git Bash**.
+
+### Before you begin
+
+- **Hardware:** a [wired board](#wiring), a USB **data** cable, and a phone with Android 7 or later. It does not need to be rooted.
+- **Install yourself:** Git, Make, Python 3, [Arduino CLI](https://arduino.github.io/arduino-cli/latest/installation/), Java 17, and the [Android SDK](https://developer.android.com/studio) with its command-line tools.
+- **Set two variables:** `ANDROID_HOME` to your SDK folder and `JAVA_HOME` to Java 17.
+
+### 1. Get the code
+
+`make install` adds Rust, the Tauri CLI, the Android NDK and the app's packages.
 
 ```bash
-# from repository root
-cd android/rust_ui
-npm install          # first time only
-npm run build
-cd ../..
-make apk-run         # builds and installs debug APK on connected device
+git clone --recursive https://github.com/JonathanLStoff/SharkOS.git
+cd SharkOS
+make install
 ```
 
-Flash ESP32 firmware
+### 2. Flash the board
 
-- Open the `main/` firmware in the Arduino IDE / PlatformIO and upload to your ESP32 board.
-- The firmware exposes BLE characteristics the Android app uses for commands and telemetry.
-
----
-
-## Development
-
-Frontend (hot reload)
+Plug the ESP32-S3 in over USB. The first two commands are only needed once.
 
 ```bash
-cd android/rust_ui
-npm run dev
+arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+make deps
+make flash
 ```
 
-Run/build the mobile app
+### 3. Test the board
+
+This runs the hardware checks from your PC. A module you haven't fitted won't pass.
 
 ```bash
-# debug APK -> install via adb
+make hw-test
+```
+
+### 4. Install the app
+
+Turn on USB debugging, connect the phone, and accept the prompt on its screen.
+
+```bash
 make apk-run
 ```
 
-Rust checks and builds live inside `android/rust_ui` (Tauri backend + JNI helpers).
+### 5. Pair
 
----
-## Tested on:
-### Android devices:
-- Motorola One 5G UW ace Android 12 (stock, no root)
+1. In Android's Bluetooth settings, pair with **SharkOS**. Use PIN `6942` if asked.
+2. In the app, open **Device** and tap **Choose Device**.
+3. Tap **Refresh**, pick SharkOS, then tap **Save & Connect**.
 
-### ESP32 hardware:
-    Chip type:          ESP32-S3 (QFN56) (revision v0.2)
-    Features:           Wi-Fi, BT 5 (LE), Dual Core + LP Core, 240MHz, Embedded PSRAM 8MB (AP_3v3)
-    Crystal frequency:  40MHz
-    USB mode:           USB-Serial/JTAG
-    MAC:                1c:db:d4:ad:dd:64
-## External logging: PostgreSQL & MQTT
+The light turns green and the self-test results appear on the Device tab.
 
-SharkOS can log every captured packet to a PostgreSQL database and/or publish it to an MQTT broker in real-time. Both are configured in the **Settings** menu inside the app.
+<img src="docs/readme/boot-sequence.drawio.svg" width="100%" alt="Boot sequence: power on, self-test, pair, ready, with the LED colour for each step" />
 
-### PostgreSQL
+### 6. Try a scan
 
-The app connects to any PostgreSQL 12+ server over plain TCP (no TLS). It creates three tables automatically on first connection:
+Open **Tools**, choose **Sub-GHz**, pick a band and tap **Scan**. Press a remote for that band near the antenna and watch for a peak.
+
+### If something goes wrong
+
+| Problem | Fix |
+|---|---|
+| No serial port detected | Use a USB data cable, or name the port: `make flash PORT=COM4` |
+| Upload doesn't start | Hold **BOOT**, tap **RST**, release **BOOT**, then run `make flash` again |
+| A module fails its check | Recheck its wires, 3.3 V and ground. Set the PN532 switches to SPI |
+| SharkOS isn't in the app's list | Pair it in Android's Bluetooth settings first, then tap **Refresh** |
+| Solid red light | The last boot crashed. Unplug the board and plug it back in |
+
+## How it works
+
+<img src="docs/readme/architecture.drawio.svg" width="100%" alt="Architecture: the Android app talks to the ESP32-S3 over Bluetooth or hidden Wi-Fi, and the ESP32-S3 drives the radios" />
+
+| Folder | What's inside |
+|---|---|
+| [`main/`](main) | ESP32-S3 firmware |
+| [`android/rust_ui/`](android/rust_ui) | Android app: TypeScript, Rust and Kotlin |
+| [`homeassistant/`](homeassistant) | Home Assistant integration and dashboard card |
+| [`flipper_app/`](flipper_app) | Companion app for Flipper Zero |
+| [`tools/`](tools) | Hardware tests and long-running scans |
+
+Developers: start with [AGENTS.md](AGENTS.md). Planned work is in [`issues/`](issues).
+
+## Send packets to your own server
+
+Turn on either one in the app's settings. Neither connection uses TLS, so keep them on a network you trust.
+
+<details>
+<summary><b>PostgreSQL</b> (version 12 or later)</summary>
+
+The app creates these tables the first time it connects:
 
 | Table | Contents |
-|-------|----------|
-| `wifi_packets` | Wi-Fi scan results — frequency, channel, RSSI, SSID, raw payload |
-| `subghz_packets` | Sub-GHz / LoRa captures — frequency, modulation, RSSI, raw hex data, radio module |
-| `bluetooth_packets` | BLE advertisement results — frequency, channel, RSSI, device name, raw payload |
+|---|---|
+| `wifi_packets` | Frequency, channel, RSSI, SSID, raw payload |
+| `subghz_packets` | Frequency, modulation, RSSI, raw hex data, radio module |
+| `bluetooth_packets` | Frequency, channel, RSSI, device name, raw payload |
 
-**Required fields:** Host/IP, Port (default `5432`), Database name, Username, Password.
+</details>
 
-### MQTT
+<details>
+<summary><b>MQTT</b> (v3.1.1, QoS 0)</summary>
 
-The app publishes JSON payloads to an MQTT v3.1.1 broker (QoS 0, no TLS). Username and password are optional.
+| Topic | JSON fields |
+|---|---|
+| `sharkos/wifi/packets` | `frequency_mhz`, `channel`, `rssi`, `ssid`, `extra`, `payload_b64` |
+| `sharkos/subghz/packets` | `frequency_mhz`, `modulation`, `rssi`, `data_length`, `raw_data`, `module_id` |
+| `sharkos/bluetooth/packets` | `frequency_mhz`, `channel`, `rssi`, `device_name`, `extra`, `payload_b64` |
 
-#### MQTT Topics
-
-| Topic | Trigger | Payload fields |
-|-------|---------|---------------|
-| `sharkos/wifi/packets` | Wi-Fi scan / channel scan result | `frequency_mhz`, `channel`, `rssi`, `ssid`, `extra`, `payload_b64` |
-| `sharkos/subghz/packets` | Sub-GHz spectrum scan or packet sniffer capture | `frequency_mhz`, `modulation`, `rssi`, `data_length`, `raw_data`, `module_id` |
-| `sharkos/bluetooth/packets` | BLE advertisement scan result | `frequency_mhz`, `channel`, `rssi`, `device_name`, `extra`, `payload_b64` |
-
-Example MQTT subscription to monitor all SharkOS traffic:
-```
-mosquitto_sub -h 192.168.1.100 -t "sharkos/#" -v
+```bash
+mosquitto_sub -h <broker-ip> -t "sharkos/#" -v
 ```
 
----
+</details>
 
-## Commands & protocol
+## Tested on
 
-SharkOS documents BLE control commands (start/stop scanners, sensor streams, status reports) in `src/bt/commands.rs`. The Android UI sends these to the ESP32; see the firmware sources in `main/` for how the device responds.
-
----
-
-## Contributing
-
-Contributions welcome — open issues or PRs.
-
----
+- **Phone:** Motorola One 5G UW Ace, Android 12, no root
+- **Board:** YD-ESP32-S3 N16R8, chip revision v0.2
 
 ## License
 
-See `LICENSE` in this repository. Short version: use and modify SharkOS freely as long as your use complies with applicable law.
+[AGPL-3.0](LICENSE), required by the [NoModem](https://github.com/jonathanmuller/NoModem) and `esp_sdr` code the firmware links. Third-party credits are in [NOTICE.md](NOTICE.md).
 
----
-
-If you want a deeper developer guide (firmware flashing commands, protocol schema, or CI instructions), tell me which section to expand and I'll add it.
-
-
-# Planned future sections (not yet written):
-- "i2c scanner"
-- "dth11"
-- "gps"
-- "signal generator"
-- "button tester"
-- "pomdoro timer"
-- "oscilloscope"
-    - "Analog Read",
-    - "Wave Creator"
-- "sd flasher tool"
-- "pass generator"
-- Bad usb scripts:
-    - "DEMO",
-    - "KEYBOARD",
-    - "HID SCRIPT",
-    - "Open Notepad",
-    - "Open CMD",
-    - "Show IP",
-    - "Shutdown",
-    - "RickRoll",
-    - "Create Admin",
-    - "Disable Defender",
-    - "Open YouTube",
-    - "Lock PC",
-    - "Fake Update",
-    - "Endless Notepad",
-    - "Fake BSOD",
-    - "Flip Screen",
-    - "Matrix Effect",
-    - "I'm Watching U",
-    - "Open Google",
-    - "Open telegram",
-    - "Play Alarm Sound",
-    - "Endless CMD",
-    - "Type Gibberish",
-    - "Spam CAPSLOCK",
-    - "Open Calc",
-    - "Auto 'Hacked!'",
-    - "Turn Off Monitor",
-    - "Open RegEdit",
-    - "Kill Explorer",
-    - "Flash Screen",
-    - "Rename Desktop",
-    - "Toggle WiFi",
-    - "Auto Screenshot",
-    - "Spam Emojis",
-    - "Open Ctrl Panel",
-    - "Troll Wallpaper",
-    - "Open MS Paint",
-    - "Tab Switcher"
-- RFID/NFC tools
-    - "Read tag", 
-    - "Write Data", 
-    - "Saved Tags", 
-    - "Emulate Tag", 
-    - "P2P comunication"
-- "Wi‑Fi deauth"
-- "CC1101 Disruption"
-- "LoRa Disruption"
-- BLE tools
-    - "ble scanner",
-    - "BLE MOUSE", 
-    - "BLE KEYBOARD", 
-    - "BLE SCRIPT"
-    - "Scanner", 
-    - "Packet Sniffer",
-    - "Spoof Device",
-    - "GATT Explorer"
-- "UNIVERSAL REMOTE", 
-- "LEARN NEW REMOTE", 
-- "SAVED SIGNALS"
-- "IR BLASTER",
-- "IR Disruption"
-- Settings
-    - "show usage"
-    - "format sd", 
-    - "restart", 
-    - "batt info", 
-    - "sd info", 
-    - "about",
-    - "check sys devices"
-- Packet Analyzers
-    - "Wi‑Fi Channel Analysis",
-    - "nRF (2.4 GHz) Channel Analysis"
-
-
-MQTT config:
-- host == 192.168.1.112
-- port == 1883
-- username == sharkos
-- password == no
-
----
-
-## License
-
-- **Entire SharkOS repository** (ESP32-S3 firmware, Android companion app, and tools): **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE). This license was adopted **due to upstream copyleft obligations**, not by preference, because the firmware links `external/NoModem` (**AGPL-3.0**, includes srsRAN code) and `components/esp_sdr` (**GPL-3.0-or-later**).
-- **Third-party & submodule credits:** see [NOTICE.md](NOTICE.md) (`external/NoModem` is AGPL-3.0; `components/esp_sdr` is GPL-3.0-or-later; `macaddr-ouidb` is Apache-2.0).
-- Corresponding source is published in this repository (including the `external/NoModem` submodule).
+Only transmit on frequencies you are allowed to use, and only test devices you own or have permission to test.

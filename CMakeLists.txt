@@ -4,9 +4,8 @@
 # The legacy arduino-cli build (Makefile) is left intact and still works.
 cmake_minimum_required(VERSION 3.22)
 
-# NoModem SDR components (vendored, no component manager). The build compiles only
-# what main REQUIRES pulls in: esp_sdr/sdr_os/lte_phy/board_xtal for the cell scanner.
-# phy10/lte_ue/lte20/lte_netif stay unreferenced and are not compiled.
+# NoModem SDR components (vendored, no component manager). main REQUIRES pulls in
+# esp_sdr/sdr_os/lte_phy/board_xtal/phy10/lte_ue; lte20/lte_netif stay unreferenced.
 # See @sdr-component-port / @epic-sdr-lte-spectrum.
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/external/NoModem/components")
 
