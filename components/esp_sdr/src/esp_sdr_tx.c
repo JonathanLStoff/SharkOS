@@ -3,6 +3,7 @@
  * Based on ESPARGOS esp-sdr (github.com/ESPARGOS/esp-sdr), via the esp-sdr-zephyr port; rewritten and extended here.
  *
  * Transmit: power ladder, the DAC session and the staged three-bank frame fired at a CPU cycle.
+ * Modified by SharkOS (2026): added single-bank esp_sdr_tx_fire_bank2() for Bank-2 coexistence.
  */
 
 #include <errno.h>
@@ -288,4 +289,29 @@ static int fire_frame_exact(const size_t counts[3], uint32_t target_cycle)
 int esp_sdr_tx_fire_frame(const size_t counts[3], uint32_t target_cycle)
 {
 	return fire_frame_exact(counts, target_cycle);
+}
+
+__attribute__((noinline, section(".iram1.sdr_fire_b2")))
+int esp_sdr_tx_fire_bank2(size_t count)
+{
+	const uint32_t rate_hz = esp_sdr_tx_rate_hz(dac_rate);
+	const uint32_t guard = sdr_us_to_cycles(20);
+	const uint32_t timeout = sdr_us_to_cycles(DUMP_TIMEOUT_US);
+	const uint32_t rate = dac_rate == ESP_SDR_RATE_80MSPS ? DAC_CTRL_80MSPS : 0U;
+	uint32_t ctrl, bank, fired, t;
+	bool done;
+	sdr_irq_state_t key;
+
+	if (count < ESP_SDR_SAMPLES_MIN || count > ESP_SDR_SAMPLES_MAX || rate_hz == 0U) return -EINVAL;
+	ctrl = DUMP_CTRL_RUN | rate | FIELD_PREP(DUMP_CTRL_COUNT, count);
+	bank = dac_bank_select_value(0);
+	t = sdr_cycles32() + guard + sdr_us_to_cycles(20);
+	key = sdr_irq_mask();
+	(void)staged_arm_at(t - guard, bank, ctrl);
+	fired = staged_fire(t, ctrl, ctrl | DUMP_CTRL_TRIGGER);
+	sdr_irq_restore(key);
+	do {
+		done = (REG_READ(DAC_TRIG_REG) & DUMP_CTRL_DONE) != 0U;
+	} while (!done && (int32_t)(sdr_cycles32() - fired - timeout) < 0);
+	return done ? 0 : -ETIMEDOUT;
 }

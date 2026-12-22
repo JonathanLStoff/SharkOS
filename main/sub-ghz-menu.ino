@@ -31,30 +31,29 @@ void handlesubghzmenu() {
         cc1101Read();
         break;
       case 1:
-        cc1101Read(); // READ RAW (placeholder)
+        cc1101Read();
         break;
       case 2:
-        notifyStatus("frequency.analyzer:not_implemented");
+        subghzAutolockStep(-70);
         break;
       case 3:
         cc1101Jam();
         break;
       case 4:
-        notifyStatus("subghz.saved:not_implemented");
+        events_enqueue_command(String("{\"command\":\"files.list\"}"));
         break;
       case 5:
-       // CC1101 READ
-       break;
+        cc1101Read();
+        break;
       case 6:
-       // CC1101 JAM
-       break;
+        cc1101Jam();
+        break;
       case 7:
-       // LORA READ
-       break;
+        loraRead();
+        break;
       case 8:
-       // LORA JAM
-       break;
-      
+        loraJam();
+        break;
     }
     lastInputTime = millis(); 
   }

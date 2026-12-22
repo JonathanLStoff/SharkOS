@@ -4,6 +4,7 @@
 #include "events.h"
 #include "commands.h"
 #include "gov_sig.h"
+#include "sdr_tx_interlock.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <vector>
@@ -1117,12 +1118,14 @@ static void start_scan_for_key(const String &key, const JsonObject *params = nul
   }
 
   if (key == CMD_SENSOR_STREAM_START) {
-    // placeholder sensor stream: send small sample periodically
+    // Stream real onboard ESP32-S3 telemetry (no fake/random values).
     start_active_scan_internal(SCAN_SENSOR_STREAM, [](){
       JsonDocument doc;
-      doc["sensor"]["accel.x"] = random(-10, 10);
-      doc["sensor"]["accel.y"] = random(-10, 10);
-      doc["sensor"]["accel.z"] = random(-10, 10);
+      doc["sensor"]["temp_c"] = temperatureRead();
+      doc["sensor"]["adc_raw"] = analogRead(ANALOG_PIN);
+      doc["sensor"]["heap"] = ESP.getFreeHeap();
+      doc["sensor"]["uptime_ms"] = millis();
+      doc["sensor"]["imu"] = "not_present";
       String s; serializeJson(doc, s);
       notifyStatus(s.c_str());
     }, 200, "sensor_stream");
@@ -1770,10 +1773,11 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
     return;
   }
   if (key == CMD_SUBGHZ_PACKET_SEND) {
-    stop_active_scan_internal();
-    scanningRadio = false;
-    disruptorActive = String("none");
-
+    if (sdr_get_phase() != SDR_PHASE_IDLE) {
+      String msg = String("{\"ok\":false,\"err\":\"radio_unavailable\",\"radio\":\"subghz\",\"reason\":\"busy:") + sdr_get_phase_name() + "\"}";
+      bluetooth_send_response_internal(msg);
+      return;
+    }
     float txFreq = 433.0f;
     String txMod = "OOK";
     String txDataHex = "";
@@ -1788,8 +1792,29 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
       if (params->containsKey("data"))
         txDataHex = (*params)["data"].as<String>();
     }
+    if (!std::isfinite(txFreq) || txFreq < 300.0f || txFreq > 928.0f) {
+      bluetooth_send_response_internal("{\"ok\":false,\"err\":\"invalid_param\",\"field\":\"frequency_mhz\",\"reason\":\"must be 300-928\"}");
+      return;
+    }
+    if (txDataHex.length() < 2 || txDataHex.length() > 256) {
+      bluetooth_send_response_internal("{\"ok\":false,\"err\":\"invalid_param\",\"field\":\"data\",\"reason\":\"hex len 2-256\"}");
+      return;
+    }
+
+    stop_active_scan_internal();
+    scanningRadio = false;
+    disruptorActive = String("none");
 
     bool useLora = txMod.equalsIgnoreCase("LoRa");
+    if (!useLora) {
+      uint8_t ver = cc1101_driver_1.SpiReadStatus(0x31);
+      if (ver != 0x14 && ver != 0x04) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "{\"ok\":false,\"err\":\"radio_unavailable\",\"radio\":\"cc1101\",\"reason\":\"spi_version_0x%02X\"}", ver);
+        bluetooth_send_response_internal(String(buf));
+        return;
+      }
+    }
     int dataLen = txDataHex.length() / 2;
     uint8_t txBuf[128];
     if (dataLen > 128) dataLen = 128;
@@ -2179,11 +2204,15 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
     return;
   }
   if (key == CMD_TX_POWER_SET) {
-    String radio = params && params->containsKey("radio") ? (*params)["radio"].as<String>() : String("");
-    int val = params && params->containsKey("value") ? (*params)["value"].as<int>() : 0;
+    if (!params || !params->containsKey("radio") || !params->containsKey("value")) {
+      bluetooth_send_response_internal("{\"ok\":false,\"err\":\"invalid_param\",\"field\":\"radio/value\",\"reason\":\"required\"}");
+      return;
+    }
+    String radio = (*params)["radio"].as<String>();
+    int val = (*params)["value"].as<int>();
     String err, resp;
     if (!tx_power_set(radio, val, err, resp)) {
-      bluetooth_send_response_internal(String("{\"tx_power_error\":\"") + err + "\"}");
+      bluetooth_send_response_internal(String("{\"ok\":false,\"err\":\"invalid_param\",\"field\":\"value\",\"reason\":\"") + err + "\"}");
       return;
     }
     bluetooth_send_response_internal(resp);
@@ -2401,6 +2430,59 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
     bluetooth_send_response_internal(coaxBeaconStatusJson());
     return;
   }
+  // ── SDR TX interlock-guarded commands (@sdr-tx-command-contract) ───────
+  if (key == CMD_SDR_TX_STATUS) {
+    bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    return;
+  }
+  if (key == CMD_SDR_TX_DISARM) {
+    sdr_tx_interlock_disarm("cmd_disarm");
+    bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    return;
+  }
+  if (key == CMD_SDR_TX_STOP) {
+    sdr_tx_abort();
+    bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    return;
+  }
+  if (key == CMD_SDR_TX_ARM) {
+    String token = params ? String((const char*)((*params)["token"] | "")) : String("");
+    float allow[kSdrTxMaxAllowlist];
+    int count = 0;
+    if (params && params->containsKey("freq_allow")) {
+      JsonArray arr = (*params)["freq_allow"].as<JsonArray>();
+      for (JsonVariant v : arr) {
+        if (count >= kSdrTxMaxAllowlist) break;
+        allow[count++] = v.as<float>();
+      }
+    }
+    String err;
+    bool ok = sdr_tx_interlock_arm(token, allow, count, err);
+    if (ok) {
+      bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    } else {
+      bluetooth_send_response_internal(String("{\"sdr_tx_error\":\"") + err + "\"}");
+    }
+    return;
+  }
+  if (key == CMD_SDR_TX_TONE || key == CMD_SDR_TX_REPLAY) {
+    const char *kind = (key == CMD_SDR_TX_TONE) ? "tone" : "replay";
+    float freq = params ? ((*params)["freq"] | 0.0f) : 0.0f;
+    int power = params ? ((*params)["power"] | 0) : 0;
+    int durS = params ? ((*params)["duration_s"] | 0) : 0;
+    if (key == CMD_SDR_TX_REPLAY && (!params || !params->containsKey("capture_id"))) {
+      bluetooth_send_response_internal("{\"sdr_tx_error\":\"missing_capture_id\"}");
+      return;
+    }
+    String err;
+    bool ok = sdr_tx_window_request(kind, freq, power, durS, err);
+    if (ok) {
+      bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    } else {
+      bluetooth_send_response_internal(String("{\"sdr_tx_error\":\"") + err + "\"}");
+    }
+    return;
+  }
   if (key == CMD_DIAG_GET) {
     String diagJson = g_bootDiagJson.length() ? g_bootDiagJson : hwDiagBuildJson();
     bluetooth_send_response_internal(diagJson);
@@ -2438,12 +2520,72 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
       g["ok"] = false;
       g["err"] = "missing_mac";
     } else {
-      // TODO(v4-BLE): re-port BLE client (BLEClient/BLERemoteCharacteristic) to the
-      // arduino-esp32 4.0.0 client API. Stubbed during the IDF merge so the core GATT
-      // server transport builds first; this niche explorer command is temporarily off.
-      (void)mac;
-      g["ok"] = false;
-      g["err"] = "gatt_explore_unavailable_pending_v4_client_port";
+      BLEClient client = BLE.createClient();
+      if (!client) {
+        g["ok"] = false;
+        g["err"] = "no_ble_client";
+      } else {
+        uint8_t rawMac[6];
+        int parsed = 0;
+        int hi = -1;
+        for (size_t i = 0; i < mac.length() && parsed < 6; ++i) {
+          char c = mac.charAt(i);
+          int v = -1;
+          if (c >= '0' && c <= '9') v = c - '0';
+          else if (c >= 'a' && c <= 'f') v = 10 + (c - 'a');
+          else if (c >= 'A' && c <= 'F') v = 10 + (c - 'A');
+          else continue;
+          if (hi < 0) hi = v;
+          else { rawMac[5 - parsed++] = (uint8_t)((hi << 4) | v); hi = -1; }
+        }
+        if (parsed != 6) {
+          g["ok"] = false;
+          g["err"] = "invalid_mac";
+        } else {
+          BTAddress pubAddr(rawMac, BTAddress::Type::Public);
+          BTAddress rndAddr(rawMac, BTAddress::Type::Random);
+          BTStatus st = client.connect(pubAddr, 4000);
+          if (st != BTStatus::OK) {
+            st = client.connect(rndAddr, 4000);
+          }
+          if (st != BTStatus::OK || !client.isConnected()) {
+            g["ok"] = false;
+            g["err"] = "connect_failed";
+            g["status"] = static_cast<int>(st);
+          } else {
+            client.discoverServices();
+            auto svcs = client.getServices();
+            JsonArray svcArr = g["services"].to<JsonArray>();
+            size_t totalChars = 0;
+            for (auto &svc : svcs) {
+              if (!svc) continue;
+              JsonObject so = svcArr.add<JsonObject>();
+              so["uuid"] = svc.getUUID().toString();
+              JsonArray chArr = so["chars"].to<JsonArray>();
+              auto chars = svc.getCharacteristics();
+              for (auto &ch : chars) {
+                if (!ch) continue;
+                totalChars++;
+                String props;
+                if (ch.canRead()) props += "R";
+                if (ch.canWrite()) props += "W";
+                if (ch.canWriteNoResponse()) props += "n";
+                if (ch.canNotify()) props += "N";
+                if (ch.canIndicate()) props += "I";
+                JsonObject co = chArr.add<JsonObject>();
+                co["u"] = ch.getUUID().toString();
+                co["p"] = props;
+                if (measureJson(doc) > 410) break;
+              }
+              if (measureJson(doc) > 410) break;
+            }
+            g["ok"] = true;
+            g["svc_cnt"] = (int)svcs.size();
+            g["char_cnt"] = (int)totalChars;
+            client.disconnect();
+          }
+        }
+      }
       if (!anyConnected && g_activeTransport != XPORT_WIFI) {
         BLE.startAdvertising();
       }

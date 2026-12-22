@@ -170,15 +170,27 @@ function updateConnectGate() {
   }
 }
 
+let bleLinkStats: { rssi?: number; mtu?: number; attempts?: number; transport?: string } = {};
+
 function updateBlePill() {
   const pill = document.getElementById('blePillBtn');
   const lbl = document.getElementById('blePillLabel');
   const cfg = document.getElementById('cfgDeviceText');
   if (pill) pill.classList.toggle('connected', isConnected);
   if (lbl) {
-    lbl.textContent = selectedMac
-      ? (isConnected ? `${selectedName || 'SharkOS'} · OK` : (selectedName || selectedMac))
-      : 'Connect BLE';
+    if (isConnected) {
+      if (bleLinkStats.transport === 'wifi_tcp') {
+        lbl.textContent = 'Wi-Fi TCP · OK';
+      } else {
+        const rssiTxt = bleLinkStats.rssi ? ` ${bleLinkStats.rssi}` : '';
+        const mtuTxt = bleLinkStats.mtu ? `·${bleLinkStats.mtu}` : '';
+        lbl.textContent = `BLE${rssiTxt}${mtuTxt}` || 'SharkOS · OK';
+      }
+    } else if (selectedMac && (bleLinkStats.attempts || 0) > 0) {
+      lbl.textContent = `Retry #${bleLinkStats.attempts}`;
+    } else {
+      lbl.textContent = selectedMac ? (selectedName || selectedMac) : 'Connect BLE';
+    }
   }
   if (cfg) {
     cfg.textContent = selectedMac
@@ -238,6 +250,8 @@ function applySub(group: string, subName: string) {
 function openSub(group: string, subName: string) {
   if (subName !== activeSubByGroup[group]) stopEspBackgroundScripts();
   applySub(group, subName);
+  const pill = document.querySelector(`.pill-strip[data-pill-group="${group}"] .seg-pill[data-sub="${subName}"]`) as HTMLElement | null;
+  pill?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
 }
 
 // ── Send Action Helper ──────────────────────────────────────────────────────
@@ -265,7 +279,109 @@ function hideFailReceipt() {
   document.getElementById('failReceipt')?.classList.add('hidden');
 }
 
+type CmdHistEntry = { ts: number; action: string; params?: Record<string, unknown>; ok: boolean; ms: number; error?: string };
+const cmdHistory: CmdHistEntry[] = [];
+const TX_RISK_RE = /(\.send$|\.blast$|disruptor\.start|sys\.restart|emulate\.start|tx\.)/i;
+
+function recordCmdHistory(entry: CmdHistEntry) {
+  cmdHistory.unshift(entry);
+  if (cmdHistory.length > 20) cmdHistory.pop();
+  if (document.getElementById('cmdHistoryModal')?.classList.contains('open')) renderCmdHistory();
+}
+
+function renderCmdHistory() {
+  const list = document.getElementById('cmdHistoryList');
+  if (!list) return;
+  if (cmdHistory.length === 0) {
+    list.innerHTML = '<div class="diag-detail">No commands sent yet.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  for (const item of cmdHistory) {
+    const isRisky = TX_RISK_RE.test(item.action);
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    row.style.flexDirection = 'column';
+    row.style.alignItems = 'stretch';
+    row.style.gap = '4px';
+    const top = document.createElement('div');
+    top.style.display = 'flex';
+    top.style.justifyContent = 'space-between';
+    top.style.alignItems = 'center';
+    top.innerHTML = `<span class="list-title" style="font-size:12px">${item.action}</span>`
+      + `<span class="badge ${item.ok ? 'ok' : (isRisky ? 'warn' : 'fail')}">${item.ok ? `${item.ms}ms` : 'ERR'}</span>`;
+    const meta = document.createElement('div');
+    meta.className = 'diag-detail';
+    meta.style.fontFamily = 'var(--font-mono)';
+    meta.style.fontSize = '10px';
+    meta.style.wordBreak = 'break-all';
+    const t = new Date(item.ts).toLocaleTimeString();
+    meta.textContent = `${t}${item.params ? ' · ' + JSON.stringify(item.params).slice(0, 90) : ''}${item.error ? ' · ' + item.error : ''}`;
+    const btns = document.createElement('div');
+    btns.className = 'row';
+    btns.style.gap = '6px';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn sm ghost grow';
+    copyBtn.textContent = 'Copy JSON';
+    copyBtn.onclick = async () => {
+      const payload = JSON.stringify({ command: item.action, params: item.params || {} });
+      try { await navigator.clipboard.writeText(payload); toast('Command JSON copied'); } catch { toast('Copy failed'); }
+    };
+    const rerunBtn = document.createElement('button');
+    rerunBtn.type = 'button';
+    rerunBtn.className = `btn sm ${isRisky ? 'amber' : 'primary'} grow`;
+    rerunBtn.textContent = isRisky ? 'Re-run TX' : 'Re-run';
+    rerunBtn.onclick = async () => {
+      document.getElementById('cmdHistoryModal')?.classList.remove('open');
+      await sendCmd(item.action, item.params);
+    };
+    btns.appendChild(copyBtn);
+    btns.appendChild(rerunBtn);
+    row.appendChild(top);
+    row.appendChild(meta);
+    row.appendChild(btns);
+    list.appendChild(row);
+  }
+}
+
+function validateCommandParams(action: string, params?: Record<string, unknown>): string | null {
+  if (!params) {
+    if (action === 'subghz.packet.send') return 'Missing required field: data';
+    if (action === 'tx.power.set') return 'Missing required fields: radio, value';
+    return null;
+  }
+  if (action === 'subghz.packet.send') {
+    const f = Number(params.frequency_mhz ?? (params.frequency_khz ? Number(params.frequency_khz) / 1000 : NaN));
+    if (!Number.isFinite(f) || f < 300 || f > 928) return 'frequency_mhz must be 300–928 MHz';
+    const data = String(params.data ?? '').replace(/\s+/g, '');
+    if (!/^[0-9a-fA-F]{2,256}$/.test(data)) return 'data must be valid hex (2–256 chars)';
+  }
+  if (action === 'tx.power.set') {
+    if (typeof params.radio !== 'string' || !params.radio.trim()) return 'Missing required field: radio';
+    const v = Number(params.value);
+    if (!Number.isFinite(v) || v < -30 || v > 22) return 'TX power value out of range (-30..22)';
+  }
+  if (params.low_mhz !== undefined && params.high_mhz !== undefined) {
+    const lo = Number(params.low_mhz), hi = Number(params.high_mhz);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo <= 0 || hi < lo) return 'Invalid frequency range (low ≤ high)';
+  }
+  if (params.channel !== undefined) {
+    const ch = Number(params.channel);
+    if (!Number.isFinite(ch) || ch < 1 || ch > 165) return 'Channel must be 1–165';
+  }
+  return null;
+}
+
 async function sendCmd(action: string, params?: Record<string, unknown>, silent = false): Promise<string | null> {
+  const schemaErr = validateCommandParams(action, params);
+  if (schemaErr) {
+    if (!silent) {
+      setActivity('failed', `${action} · ${schemaErr}`);
+      toast(schemaErr);
+    }
+    return null;
+  }
   if (!selectedMac) {
     if (!silent) {
       setActivity('failed', `${action} · no device selected`);
@@ -289,6 +405,7 @@ async function sendCmd(action: string, params?: Record<string, unknown>, silent 
     isConnected = true;
     updateBlePill();
     const ms = Math.round(performance.now() - t0);
+    recordCmdHistory({ ts: Date.now(), action, params, ok: true, ms });
     if (!silent) { setActivity('sent', `${action} · accepted ${ms} ms`); hideFailReceipt(); }
     if (btn) {
       btn.classList.remove('is-sending');
@@ -298,6 +415,7 @@ async function sendCmd(action: string, params?: Record<string, unknown>, silent 
     return res;
   } catch (e) {
     const reason = String(e).slice(0, 60);
+    recordCmdHistory({ ts: Date.now(), action, params, ok: false, ms: Math.round(performance.now() - t0), error: reason });
     if (!silent) {
       setActivity('failed', `${action} · ${reason}`);
       showFailReceipt(action, params, reason);
@@ -760,6 +878,7 @@ function addDiagCard(container: HTMLElement, name: string, detail: string, state
 }
 
 function showBootDiag(obj: any) {
+  (window as any).__lastBootDiag = obj;
   const banner = document.getElementById('diagBanner');
   const title = document.getElementById('diagTitle');
   const sub = document.getElementById('diagSubtitle');
@@ -1393,6 +1512,14 @@ function handleIncomingPayload(raw: any) {
   isConnected = true;
   updateBlePill();
 
+  if (obj.err === 'radio_unavailable' || obj.err === 'invalid_param') {
+    const label = obj.err === 'radio_unavailable'
+      ? `Radio unavailable (${obj.radio || 'spi'}): ${obj.reason || 'busy'}`
+      : `Invalid ${obj.field || 'param'}: ${obj.reason || 'rejected'}`;
+    setActivity('failed', label);
+    toast(label);
+    return;
+  }
   if (obj.sys_stop || obj.scan_stopped) {
     return;
   }
@@ -1519,6 +1646,52 @@ function handleIncomingPayload(raw: any) {
     } else {
       toast('BLE Restored to SharkOS');
     }
+    return;
+  }
+  if (obj.disruptor_status) {
+    const d = obj.disruptor_status;
+    const active = !!(d.radio1 || d.radio2);
+    const badge = document.getElementById('disruptorBadge');
+    if (badge) {
+      badge.className = active ? 'badge warn' : 'badge nc';
+      badge.textContent = active ? `ON (${d.radio1 ? 'R1' : ''}${d.radio1 && d.radio2 ? '+' : ''}${d.radio2 ? 'R2' : ''})` : 'IDLE';
+    }
+    toast(active ? 'Disruptor active' : 'Disruptor stopped — radios idle');
+    return;
+  }
+  if (obj.smart_disruptor_status) {
+    const sd = obj.smart_disruptor_status;
+    const active = !!sd.active;
+    const badge = document.getElementById('smartDisruptorBadge');
+    if (badge) {
+      badge.className = active ? 'badge warn' : 'badge nc';
+      badge.textContent = active ? 'SMART ON' : 'IDLE';
+    }
+    const info = document.getElementById('smartDisruptorInfo');
+    if (info && typeof sd.saved_freq === 'number') {
+      info.textContent = `Saved best freq: ${sd.saved_freq > 0 ? sd.saved_freq.toFixed(1) + ' MHz' : '—'}${sd.first_run ? ' (first run)' : ''}`;
+    }
+    toast(active ? 'Smart Disruptor active' : 'Smart Disruptor stopped');
+    return;
+  }
+  if (obj.sdr_tx_status) {
+    const tx = obj.sdr_tx_status;
+    const badge = document.getElementById('sdrTxBadge');
+    if (badge) {
+      badge.className = tx.armed ? 'badge warn' : 'badge nc';
+      badge.textContent = tx.armed ? 'ARMED' : (tx.build_enabled ? 'DISARMED' : 'LOCKED');
+    }
+    const meta = document.getElementById('sdrTxMeta');
+    if (meta) {
+      const allow = Array.isArray(tx.freq_allow) && tx.freq_allow.length ? tx.freq_allow.join(', ') : 'empty';
+      meta.textContent = `build_enabled=${tx.build_enabled} · armed=${tx.armed} · allow=[${allow}] · caps=${tx.max_power_dbm}dBm/${tx.max_duration_s}s${tx.last_reject ? ` · last_reject=${tx.last_reject}` : ''}`;
+    }
+    return;
+  }
+  if (obj.sdr_tx_error) {
+    const meta = document.getElementById('sdrTxMeta');
+    if (meta) meta.textContent = `TX rejected: ${obj.sdr_tx_error}`;
+    toast(`SDR TX rejected: ${obj.sdr_tx_error}`);
     return;
   }
   if (obj.subghz_test) {
@@ -1951,8 +2124,365 @@ async function autoConnectBondedShark() {
 }
 
 // ── Init Wiring ─────────────────────────────────────────────────────────────
+let isLoggingError = false;
+const ERR_LOG_KEY = 'sharkos.errorRing.v1';
+
+function readAppErrorLog(): Array<{ ts: number; source: string; message: string; stack: string; tab: string }> {
+  try {
+    const bridge = (window as any).AndroidBridge;
+    if (bridge && typeof bridge.getErrorLog === 'function') {
+      const parsed = JSON.parse(bridge.getErrorLog() || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    }
+    const local = JSON.parse(localStorage.getItem(ERR_LOG_KEY) || '[]');
+    return Array.isArray(local) ? local : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordAppError(source: string, message: string, stack = '') {
+  if (isLoggingError) return;
+  isLoggingError = true;
+  try {
+    const tab = activeTab + (activeSubByGroup[activeTab] ? `/${activeSubByGroup[activeTab]}` : '');
+    const bridge = (window as any).AndroidBridge;
+    if (bridge && typeof bridge.logError === 'function') {
+      bridge.logError(source, String(message || 'Unknown error'), String(stack || ''), tab);
+    } else {
+      const arr = readAppErrorLog();
+      arr.push({ ts: Date.now(), source, message: String(message || 'Unknown error').slice(0, 400), stack: String(stack || '').slice(0, 1024), tab });
+      while (arr.length > 200) arr.shift();
+      localStorage.setItem(ERR_LOG_KEY, JSON.stringify(arr));
+    }
+    renderAppErrorLog();
+  } catch {
+    // never recurse or throw inside error boundary
+  } finally {
+    isLoggingError = false;
+  }
+}
+
+function renderAppErrorLog() {
+  const badge = document.getElementById('errLogBadge');
+  const box = document.getElementById('errLogBox');
+  const entries = readAppErrorLog();
+  if (badge) {
+    badge.textContent = String(entries.length);
+    badge.className = entries.length > 0 ? 'badge warn' : 'badge nc';
+  }
+  if (box) {
+    if (entries.length === 0) {
+      box.textContent = 'No errors recorded.';
+      return;
+    }
+    box.textContent = entries.slice().reverse().slice(0, 50).map((e) => {
+      const t = new Date(e.ts).toLocaleTimeString();
+      return `[${t}] (${e.source}${e.tab ? ' · ' + e.tab : ''}) ${e.message}${e.stack ? '\n  ' + e.stack.split('\n')[0] : ''}`;
+    }).join('\n');
+  }
+}
+
+window.addEventListener('error', (ev) => {
+  recordAppError('js:error', ev.message || 'Script error', ev.error?.stack || `${ev.filename}:${ev.lineno}`);
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  const r: any = ev.reason;
+  recordAppError('js:promise', r?.message || String(r), r?.stack || '');
+});
+
 window.addEventListener('DOMContentLoaded', async () => {
   updateBlePill();
+  renderAppErrorLog();
+  window.addEventListener('ble-link-stats', (ev: Event) => {
+    const d = (ev as CustomEvent).detail;
+    if (d && typeof d === 'object') {
+      bleLinkStats = d;
+      updateBlePill();
+    }
+  });
+  const exportChartSnapshot = (chart: Chart | null, label: string) => {
+    if (!chart) { toast('No chart data yet'); return; }
+    const labels = (chart.data.labels || []) as any[];
+    const datasets = (chart.data.datasets || []) as any[];
+    const lines = ['label,' + datasets.map((d, i) => d.label || `series_${i}`).join(',')];
+    const maxLen = Math.max(labels.length, ...datasets.map((d) => (d.data || []).length));
+    for (let i = 0; i < maxLen; i++) {
+      const row = [String(labels[i] ?? i).replace(/,/g, ' ')];
+      for (const ds of datasets) row.push(String(ds.data?.[i] ?? ''));
+      lines.push(row.join(','));
+    }
+    const csv = lines.join('\n');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const fname = `sharkos-${label}-${stamp}.csv`;
+    try {
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {}
+    navigator.clipboard?.writeText(csv).catch(() => {});
+    toast(`Saved ${fname} (${maxLen} pts)`);
+  };
+  const wireChartSaveBtns = () => {
+    const targets: Array<[string, string, () => Chart | null]> = [
+      ['subghzChart', 'subghz', () => subghzChart],
+      ['wifiChart', 'wifi', () => wifiChart],
+      ['nrfChart', 'spectrum', () => nrfChart],
+      ['scopeChart', 'scope', () => scopeChart],
+      ['sensorChart', 'accel', () => sensorChart],
+    ];
+    for (const [canvasId, label, getChart] of targets) {
+      const box = document.getElementById(canvasId)?.closest('.card');
+      const title = box?.querySelector('.card-title');
+      if (!title || title.querySelector('.chart-save-btn')) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn sm ghost chart-save-btn';
+      btn.textContent = 'Save';
+      btn.style.marginLeft = '6px';
+      btn.onclick = (e) => { e.stopPropagation(); exportChartSnapshot(getChart(), label); };
+      title.appendChild(btn);
+    }
+  };
+  wireChartSaveBtns();
+  const openCmdHistory = () => {
+    renderCmdHistory();
+    document.getElementById('cmdHistoryModal')?.classList.add('open');
+  };
+  document.getElementById('actText')?.addEventListener('click', openCmdHistory);
+  document.getElementById('actChip')?.addEventListener('click', openCmdHistory);
+  document.getElementById('cmdHistCloseBtn')?.addEventListener('click', () => {
+    document.getElementById('cmdHistoryModal')?.classList.remove('open');
+  });
+  document.getElementById('cmdHistClearBtn')?.addEventListener('click', () => {
+    cmdHistory.length = 0;
+    renderCmdHistory();
+    toast('Command history cleared');
+  });
+  document.getElementById('cmdHistoryModal')?.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement)?.id === 'cmdHistoryModal') {
+      document.getElementById('cmdHistoryModal')?.classList.remove('open');
+    }
+  });
+  const quickJumpTargets: Array<{ label: string; keys: string; tab: string; sub?: string; el?: string }> = [
+    { label: 'Sub-GHz Spectrum & TX', keys: 'subghz 315 433 868 915 lora spectrum cc1101', tab: 'tools', sub: 'subghz' },
+    { label: 'Sniffer & SQLite DB', keys: 'sniffer packet sqlite db subghz replay', tab: 'tools', sub: 'sniffer' },
+    { label: 'Wi-Fi Scanner', keys: 'wifi ap channel scan pcap capture', tab: 'tools', sub: 'wifi' },
+    { label: 'Wi-Fi Vulnerabilities (CVE)', keys: 'wifi vulns mediatek cve 2024 20017', tab: 'tools', sub: 'wifi' },
+    { label: 'Bluetooth Remotes & Scan', keys: 'ble bluetooth remote emulate fan blast', tab: 'tools', sub: 'ble' },
+    { label: 'NFC Tag Reader/Writer', keys: 'nfc pn532 rfid iso14443', tab: 'tools', sub: 'nfc' },
+    { label: 'IR Blaster & Learn', keys: 'ir infrared remote blaster', tab: 'tools', sub: 'ir' },
+    { label: 'LTE SDR & Uplink Sweep', keys: 'lte sdr nomodem cell tower uplink spectrum', tab: 'tools', sub: 'lte' },
+    { label: 'GPIO & Oscilloscope', keys: 'gpio scope adc wave generator i2c dht11 gps', tab: 'tools', sub: 'gpio' },
+    { label: 'Phone Cell Info (Offline)', keys: 'cell info nr5g lte telephony offline', tab: 'tools', sub: 'gpio', el: 'cell-scan-output' },
+    { label: 'Phone Accelerometer (Offline)', keys: 'sensor accel accelerometer chart offline', tab: 'tools', sub: 'gpio', el: 'sensorChart' },
+    { label: 'RF & Crypto Algorithms', keys: 'algo crypto crc entropy aes rc4', tab: 'tools', sub: 'algo' },
+    { label: 'File Inspector', keys: 'file inspector hex', tab: 'tools', sub: 'files' },
+    { label: 'Apps & SD Card', keys: 'apps sd card storage', tab: 'tools', sub: 'apps' },
+    { label: 'Saved Captures & Profiles', keys: 'captures profiles replay sync esp', tab: 'captures' },
+    { label: 'TX Power Control (NVS)', keys: 'tx power dbm cc1101 lora wifi ble nrf24', tab: 'device' },
+    { label: 'App Error Log & Diag Bundle', keys: 'error log crash diag bundle export', tab: 'device', el: 'errLogBox' },
+  ];
+  const renderQuickJump = (q: string) => {
+    const box = document.getElementById('quickJumpResults');
+    if (!box) return;
+    const term = q.trim().toLowerCase();
+    const hits = term
+      ? quickJumpTargets.filter((t) => (t.label + ' ' + t.keys).toLowerCase().includes(term))
+      : quickJumpTargets;
+    box.innerHTML = '';
+    if (hits.length === 0) {
+      box.innerHTML = '<div class="diag-detail">No matching tools.</div>';
+      return;
+    }
+    for (const h of hits) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'list-row';
+      btn.style.width = '100%';
+      btn.style.textAlign = 'left';
+      btn.innerHTML = `<div class="list-main"><div class="list-title">${h.label}</div><div class="diag-detail">${h.tab}${h.sub ? ' / ' + h.sub : ''}</div></div><span class="badge nc">GO</span>`;
+      btn.onclick = () => {
+        document.getElementById('quickJumpModal')?.classList.remove('open');
+        openTab(h.tab, h.sub);
+        if (h.el) {
+          window.setTimeout(() => document.getElementById(h.el!)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150);
+        }
+      };
+      box.appendChild(btn);
+    }
+  };
+  document.getElementById('quickJumpBtn')?.addEventListener('click', () => {
+    const inp = document.getElementById('quickJumpInput') as HTMLInputElement | null;
+    if (inp) inp.value = '';
+    renderQuickJump('');
+    document.getElementById('quickJumpModal')?.classList.add('open');
+    window.setTimeout(() => inp?.focus(), 80);
+  });
+  document.getElementById('quickJumpInput')?.addEventListener('input', (e) => {
+    renderQuickJump((e.target as HTMLInputElement).value);
+  });
+  document.getElementById('quickJumpCloseBtn')?.addEventListener('click', () => {
+    document.getElementById('quickJumpModal')?.classList.remove('open');
+  });
+  document.getElementById('quickJumpModal')?.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement)?.id === 'quickJumpModal') {
+      document.getElementById('quickJumpModal')?.classList.remove('open');
+    }
+  });
+  // Home one-tap Quick Presets + recent custom frequencies
+  const RECENT_FREQS_KEY = 'sharkos.recentFreqs';
+  type RecentFreq = { label: string; low: string; high: string; tab: string; sub: string };
+  const loadRecentFreqs = (): RecentFreq[] => {
+    try { const a = JSON.parse(localStorage.getItem(RECENT_FREQS_KEY) || '[]'); return Array.isArray(a) ? a : []; }
+    catch { return []; }
+  };
+  const saveRecentFreq = (low: string, high: string, sub: string) => {
+    const l = low.trim(), h = high.trim();
+    if (!l || !h || Number.isNaN(Number(l)) || Number.isNaN(Number(h))) return;
+    const label = `${l}-${h} MHz`;
+    const list = loadRecentFreqs().filter((x) => x.label !== label);
+    list.unshift({ label, low: l, high: h, tab: 'tools', sub });
+    if (list.length > 5) list.pop();
+    localStorage.setItem(RECENT_FREQS_KEY, JSON.stringify(list));
+    renderHomeQuickBar();
+  };
+  const renderHomeQuickBar = () => {
+    const bar = document.getElementById('homeQuickBar');
+    if (!bar) return;
+    bar.innerHTML = '';
+    const builtins: Array<{ label: string; run: () => void }> = [
+      { label: '433 Sniff', run: () => {
+        openTab('tools', 'sniffer');
+        const lo = document.getElementById('sniffLowMhz') as HTMLInputElement | null;
+        const hi = document.getElementById('sniffHighMhz') as HTMLInputElement | null;
+        if (lo) lo.value = '430';
+        if (hi) hi.value = '436';
+      }},
+      { label: '915 LoRa', run: () => openTab('tools', 'subghz') },
+      { label: '2.4G Spec', run: () => openTab('tools', 'lte') },
+      { label: 'Wi-Fi APs', run: () => openTab('tools', 'wifi') },
+      { label: 'Phone Cell', run: () => {
+        openTab('tools', 'gpio');
+        window.setTimeout(() => document.getElementById('cellScanBtn')?.click(), 120);
+      }},
+    ];
+    for (const b of builtins) {
+      const p = document.createElement('button');
+      p.type = 'button';
+      p.className = 'seg-pill';
+      p.textContent = b.label;
+      p.onclick = b.run;
+      bar.appendChild(p);
+    }
+    for (const r of loadRecentFreqs()) {
+      const p = document.createElement('button');
+      p.type = 'button';
+      p.className = 'seg-pill';
+      p.style.borderColor = 'var(--green)';
+      p.textContent = r.label;
+      p.onclick = () => {
+        openTab(r.tab, r.sub);
+        if (r.sub === 'sniffer') {
+          const lo = document.getElementById('sniffLowMhz') as HTMLInputElement | null;
+          const hi = document.getElementById('sniffHighMhz') as HTMLInputElement | null;
+          if (lo) lo.value = r.low;
+          if (hi) hi.value = r.high;
+        }
+      };
+      bar.appendChild(p);
+    }
+  };
+  document.getElementById('sniffStartBtn')?.addEventListener('click', () => {
+    const lo = (document.getElementById('sniffLowMhz') as HTMLInputElement | null)?.value || '';
+    const hi = (document.getElementById('sniffHighMhz') as HTMLInputElement | null)?.value || '';
+    saveRecentFreq(lo, hi, 'sniffer');
+  });
+  renderHomeQuickBar();
+  document.getElementById('errLogRefreshBtn')?.addEventListener('click', renderAppErrorLog);
+  const keepAliveToggle = document.getElementById('bleKeepAliveToggle') as HTMLInputElement | null;
+  if (keepAliveToggle) {
+    keepAliveToggle.checked = localStorage.getItem('sharkos.bleKeepAlive') === '1';
+    if (keepAliveToggle.checked) {
+      try { (window as any).AndroidBridge?.setBleKeepAlive?.(true); } catch {}
+    }
+    keepAliveToggle.addEventListener('change', () => {
+      const on = keepAliveToggle.checked;
+      localStorage.setItem('sharkos.bleKeepAlive', on ? '1' : '0');
+      try { (window as any).AndroidBridge?.setBleKeepAlive?.(on); } catch {}
+      toast(on ? 'Background BLE keep-alive ON' : 'Background BLE keep-alive OFF');
+    });
+  }
+  const wifiFailoverToggle = document.getElementById('wifiFailoverToggle') as HTMLInputElement | null;
+  if (wifiFailoverToggle) {
+    wifiFailoverToggle.checked = localStorage.getItem('sharkos.wifiFailover') === '1';
+    try { (window as any).AndroidBridge?.setWifiFailover?.(wifiFailoverToggle.checked); } catch {}
+    wifiFailoverToggle.addEventListener('change', () => {
+      const on = wifiFailoverToggle.checked;
+      localStorage.setItem('sharkos.wifiFailover', on ? '1' : '0');
+      try { (window as any).AndroidBridge?.setWifiFailover?.(on); } catch {}
+      toast(on ? 'Wi-Fi TCP failover ON (192.168.4.1:5555)' : 'Wi-Fi TCP failover OFF');
+    });
+  }
+  document.getElementById('errLogCopyBtn')?.addEventListener('click', async () => {
+    const text = JSON.stringify(readAppErrorLog(), null, 2);
+    try { await navigator.clipboard.writeText(text); toast('Error log copied'); }
+    catch { toast('Copy failed'); }
+  });
+  document.getElementById('errLogClearBtn')?.addEventListener('click', () => {
+    try {
+      const bridge = (window as any).AndroidBridge;
+      if (bridge && typeof bridge.clearErrorLog === 'function') bridge.clearErrorLog();
+      localStorage.removeItem(ERR_LOG_KEY);
+      renderAppErrorLog();
+      toast('Error log cleared');
+    } catch { toast('Clear failed'); }
+  });
+  document.getElementById('diagBundleExportBtn')?.addEventListener('click', async () => {
+    try {
+      const bridge = (window as any).AndroidBridge;
+      const bleStats = bridge && typeof bridge.getBleStats === 'function'
+        ? JSON.parse(bridge.getBleStats())
+        : { connected: isConnected };
+      const maskedMac = selectedMac ? selectedMac.replace(/^([0-9A-Fa-f]{2}:){4}/, '**:**:**:**:') : null;
+      const bundle = {
+        meta: {
+          exported_at: new Date().toISOString(),
+          viewport: `${window.innerWidth}x${window.innerHeight}`,
+          active_tab: activeTab,
+          connected: isConnected,
+          device_mac_masked: maskedMac,
+        },
+        ble_stats: bleStats,
+        esp_boot_diag: (window as any).__lastBootDiag || null,
+        error_log: readAppErrorLog(),
+      };
+      const json = JSON.stringify(bundle, null, 2);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const fname = `sharkos-diag-${stamp}.json`;
+      try {
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fname;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch {}
+      try { await navigator.clipboard.writeText(json); } catch {}
+      toast(`Diag bundle ready: ${fname} (${json.length} B, copied)`);
+    } catch (e) {
+      toast(`Bundle export failed: ${String(e)}`);
+    }
+  });
   renderSavedNfc();
   renderSavedIr();
   renderBleProfilesUI();
@@ -2135,6 +2665,94 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
     toast(`Saved profile "${lbl}"`);
   };
+
+  // Sub-GHz Disruptor & Smart Disruptor
+  const DISR_PRESETS: Record<string, [number, number, number, number]> = {
+    '433': [433.0, 434.8, 314.5, 315.5],
+    '315': [314.5, 315.5, 433.0, 434.8],
+    '868': [868.0, 868.6, 433.0, 434.8],
+    '915': [902.0, 928.0, 433.0, 434.8],
+  };
+  document.getElementById('disruptorPreset')?.addEventListener('change', (e) => {
+    const p = DISR_PRESETS[(e.target as HTMLSelectElement).value];
+    if (!p) return;
+    (document.getElementById('disrR1Start') as HTMLInputElement).value = p[0].toFixed(2);
+    (document.getElementById('disrR1Stop') as HTMLInputElement).value = p[1].toFixed(2);
+    (document.getElementById('disrR2Start') as HTMLInputElement).value = p[2].toFixed(2);
+    (document.getElementById('disrR2Stop') as HTMLInputElement).value = p[3].toFixed(2);
+  });
+  document.getElementById('disruptorStartBtn')?.addEventListener('click', async () => {
+    const mod = (document.getElementById('disruptorMod') as HTMLSelectElement).value;
+    await sendCmd('subghz.disruptor.start', {
+      radio1: {
+        start_freq: parseFloat((document.getElementById('disrR1Start') as HTMLInputElement).value) || 433.0,
+        stop_freq: parseFloat((document.getElementById('disrR1Stop') as HTMLInputElement).value) || 434.8,
+        mod,
+        power: (document.getElementById('disrR1Power') as HTMLSelectElement).value,
+      },
+      radio2: {
+        start_freq: parseFloat((document.getElementById('disrR2Start') as HTMLInputElement).value) || 314.5,
+        stop_freq: parseFloat((document.getElementById('disrR2Stop') as HTMLInputElement).value) || 315.5,
+        mod,
+        power: (document.getElementById('disrR2Power') as HTMLSelectElement).value,
+      },
+    });
+  });
+  document.getElementById('disruptorStopBtn')?.addEventListener('click', () => sendCmd('subghz.disruptor.stop'));
+  document.getElementById('smartDisruptorStartBtn')?.addEventListener('click', async () => {
+    const power = (document.getElementById('smartDisrPower') as HTMLSelectElement).value;
+    await sendCmd('subghz.smart.disruptor.start', {
+      start_freq: parseFloat((document.getElementById('smartDisrStart') as HTMLInputElement).value) || 423.0,
+      stop_freq: parseFloat((document.getElementById('smartDisrStop') as HTMLInputElement).value) || 443.0,
+      duration: parseInt((document.getElementById('smartDisrDur') as HTMLInputElement).value, 10) || 10,
+      unit: 'sec',
+      rssi_floor: parseInt((document.getElementById('smartDisrRssi') as HTMLInputElement).value, 10) || -50,
+      radio1: { power },
+    });
+  });
+  document.getElementById('smartDisruptorStopBtn')?.addEventListener('click', () => sendCmd('subghz.smart.disruptor.stop'));
+
+  // SDR Transmit (Interlocked, collapsed by default, disarms on collapse)
+  let sdrTxCountdown: number | null = null;
+  const clearSdrTxTimer = () => { if (sdrTxCountdown) { window.clearInterval(sdrTxCountdown); sdrTxCountdown = null; } };
+  const startSdrTxCountdown = (durS: number) => {
+    clearSdrTxTimer();
+    let rem = Math.max(1, Math.min(5, durS));
+    const badge = document.getElementById('sdrTxBadge');
+    if (badge) badge.textContent = `TX ${rem}s`;
+    sdrTxCountdown = window.setInterval(() => {
+      rem--;
+      if (rem <= 0) { clearSdrTxTimer(); sendCmd('sdr.tx.status'); }
+      else if (badge) badge.textContent = `TX ${rem}s`;
+    }, 1000);
+  };
+  document.getElementById('sdrTxSection')?.addEventListener('toggle', (e) => {
+    if (!(e.target as HTMLDetailsElement).open) { clearSdrTxTimer(); sendCmd('sdr.tx.disarm'); }
+  });
+  document.getElementById('sdrTxArmBtn')?.addEventListener('click', async () => {
+    const token = (document.getElementById('sdrTxToken') as HTMLInputElement).value.trim();
+    const allow = (document.getElementById('sdrTxAllow') as HTMLInputElement).value
+      .split(',').map((s) => parseFloat(s.trim())).filter((n) => Number.isFinite(n) && n > 0);
+    await sendCmd('sdr.tx.arm', { token, freq_allow: allow });
+  });
+  document.getElementById('sdrTxDisarmBtn')?.addEventListener('click', () => { clearSdrTxTimer(); sendCmd('sdr.tx.disarm'); });
+  document.getElementById('sdrTxStatusBtn')?.addEventListener('click', () => sendCmd('sdr.tx.status'));
+  document.getElementById('sdrTxToneBtn')?.addEventListener('click', async () => {
+    const freq = parseFloat((document.getElementById('sdrTxFreq') as HTMLInputElement).value) || 0;
+    const power = Math.min(0, parseInt((document.getElementById('sdrTxPower') as HTMLInputElement).value, 10) || -10);
+    const duration_s = Math.min(5, Math.max(1, parseInt((document.getElementById('sdrTxDur') as HTMLInputElement).value, 10) || 1));
+    await sendCmd('sdr.tx.tone', { freq, power, duration_s });
+    startSdrTxCountdown(duration_s);
+  });
+  document.getElementById('sdrTxReplayBtn')?.addEventListener('click', async () => {
+    const capture_id = (document.getElementById('sdrTxCaptureId') as HTMLInputElement).value.trim();
+    const freq = parseFloat((document.getElementById('sdrTxFreq') as HTMLInputElement).value) || 0;
+    const power = Math.min(0, parseInt((document.getElementById('sdrTxPower') as HTMLInputElement).value, 10) || -10);
+    const duration_s = Math.min(5, Math.max(1, parseInt((document.getElementById('sdrTxDur') as HTMLInputElement).value, 10) || 1));
+    await sendCmd('sdr.tx.replay', { capture_id, freq, power, duration_s });
+    startSdrTxCountdown(duration_s);
+  });
+  document.getElementById('sdrTxStopBtn')?.addEventListener('click', () => { clearSdrTxTimer(); sendCmd('sdr.tx.stop'); });
 
   // All-Band Jammer & Sweep Detector
   const getJamThresh = () => parseInt((document.getElementById('jammerThreshInput') as HTMLInputElement).value, 10) || -62;

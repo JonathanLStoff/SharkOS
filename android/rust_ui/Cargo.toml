@@ -28,6 +28,9 @@ ndk = "0.9"
 jni = "0.21"
 tauri-plugin-log = "2"
 
+# Full offline IEEE MA-L / MA-M / MA-S / IAB registry (Apache-2.0, no_std, ~1 MB static)
+macaddr-ouidb = "0.3.2"
+
 # cryptography and radio algorithm helpers
 crc = "2.1"
 aes = "0.8"

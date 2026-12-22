@@ -18,10 +18,13 @@
             <span class="brand-ver">ESP32-S3 · RF TOOL</span>
           </div>
         </div>
-        <button id="blePillBtn" class="ble-pill" type="button">
-          <span class="ble-dot"></span>
-          <span id="blePillLabel">Connect BLE</span>
-        </button>
+        <div class="row" style="gap:6px;align-items:center">
+          <button id="quickJumpBtn" class="btn sm ghost" type="button" aria-label="Quick search tools" style="padding:0 9px;min-height:34px;border-radius:999px">⌕</button>
+          <button id="blePillBtn" class="ble-pill" type="button">
+            <span class="ble-dot"></span>
+            <span id="blePillLabel">Connect BLE</span>
+          </button>
+        </div>
       </header>
 
       <!-- Main Body + Nav -->
@@ -69,6 +72,8 @@
                 <div id="mascotSub" class="mascot-sub">Tap Chompy · BLE MTU 512 · Flipper-minimal UI</div>
               </div>
             </div>
+
+            <div id="homeQuickBar" class="pill-strip" aria-label="Quick presets" style="margin-bottom:2px"></div>
 
             <div class="sec-label">
               <span>Modules</span>
@@ -287,6 +292,103 @@
                 <div class="row">
                   <input id="txProfLabel" type="text" placeholder="Name to save as" style="flex:1" />
                   <button id="txSaveProfBtn" class="btn ghost">Save</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">
+                  <span>Disruptor &amp; Smart Disruptor</span>
+                  <span id="disruptorBadge" class="badge nc">IDLE</span>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Preset</label>
+                    <select id="disruptorPreset">
+                      <option value="433">433 ISM (433.0–434.8)</option>
+                      <option value="315">315 Keyfob (314.5–315.5)</option>
+                      <option value="868">868 EU (868.0–868.6)</option>
+                      <option value="915">915 US (902.0–928.0)</option>
+                      <option value="custom">Custom</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Modulation</label>
+                    <select id="disruptorMod">
+                      <option value="ASK">ASK / OOK</option>
+                      <option value="2-FSK">2-FSK</option>
+                      <option value="GFSK">GFSK</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>R1 Start / Stop MHz</label>
+                    <div class="row">
+                      <input id="disrR1Start" type="number" step="0.01" value="433.00" />
+                      <input id="disrR1Stop" type="number" step="0.01" value="434.80" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label>R1 Power</label>
+                    <select id="disrR1Power">
+                      <option value="LOW">LOW</option>
+                      <option value="MID">MID</option>
+                      <option value="MAX">MAX</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>R2 Start / Stop MHz</label>
+                    <div class="row">
+                      <input id="disrR2Start" type="number" step="0.01" value="314.50" />
+                      <input id="disrR2Stop" type="number" step="0.01" value="315.50" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label>R2 Power</label>
+                    <select id="disrR2Power">
+                      <option value="LOW">LOW</option>
+                      <option value="MID">MID</option>
+                      <option value="MAX">MAX</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="row">
+                  <button id="disruptorStartBtn" class="btn grow amber">Start Disruptor</button>
+                  <button id="disruptorStopBtn" class="btn danger">Stop</button>
+                </div>
+                <div style="border-top:1px solid var(--border,rgba(255,255,255,.08));margin:10px 0 8px;padding-top:8px">
+                  <div class="card-title">
+                    <span>Smart Disruptor</span>
+                    <span id="smartDisruptorBadge" class="badge nc">IDLE</span>
+                  </div>
+                  <div class="grid-2">
+                    <div class="field">
+                      <label>Sweep Start / Stop MHz</label>
+                      <div class="row">
+                        <input id="smartDisrStart" type="number" step="0.1" value="423.0" />
+                        <input id="smartDisrStop" type="number" step="0.1" value="443.0" />
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>Dur (s) / RSSI Floor</label>
+                      <div class="row">
+                        <input id="smartDisrDur" type="number" min="1" value="10" />
+                        <input id="smartDisrRssi" type="number" value="-50" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <select id="smartDisrPower" style="max-width:96px">
+                      <option value="LOW">LOW</option>
+                      <option value="MID">MID</option>
+                      <option value="MAX">MAX</option>
+                    </select>
+                    <button id="smartDisruptorStartBtn" class="btn grow amber">Start Smart</button>
+                    <button id="smartDisruptorStopBtn" class="btn danger">Stop</button>
+                  </div>
+                  <div id="smartDisruptorInfo" class="diag-detail" style="margin-top:6px">Saved best freq: —</div>
                 </div>
               </div>
             </div>
@@ -854,6 +956,51 @@
                 </div>
                 <div id="lteParityMeta" class="diag-detail" style="margin-top:6px">Self-test runs ~67s in radio-dark mode. Crystal ppb loads from NVS.</div>
               </div>
+
+              <details id="sdrTxSection" class="card" style="border-color:rgba(255,120,40,.45)">
+                <summary class="card-title" style="cursor:pointer;list-style:none">
+                  <span>SDR Transmit (Interlocked)</span>
+                  <span id="sdrTxBadge" class="badge nc">DISARMED</span>
+                </summary>
+                <div class="grid-2" style="margin-top:8px">
+                  <div class="field">
+                    <label>Session Token</label>
+                    <input id="sdrTxToken" type="text" placeholder="Lab session token" />
+                  </div>
+                  <div class="field">
+                    <label>Allowlist MHz (csv)</label>
+                    <input id="sdrTxAllow" type="text" placeholder="e.g. 2412.0, 2437.0" />
+                  </div>
+                </div>
+                <div class="row" style="margin-bottom:8px">
+                  <button id="sdrTxArmBtn" type="button" class="btn amber grow">Arm TX</button>
+                  <button id="sdrTxDisarmBtn" type="button" class="btn ghost grow">Disarm</button>
+                  <button id="sdrTxStatusBtn" type="button" class="btn sm ghost">Status</button>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Freq MHz</label>
+                    <input id="sdrTxFreq" type="number" step="0.1" value="2412.0" />
+                  </div>
+                  <div class="field">
+                    <label>Power (dBm ≤0) / Dur (s ≤5)</label>
+                    <div class="row">
+                      <input id="sdrTxPower" type="number" max="0" min="-20" value="-10" />
+                      <input id="sdrTxDur" type="number" max="5" min="1" value="1" />
+                    </div>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Capture ID (for replay)</label>
+                  <input id="sdrTxCaptureId" type="text" placeholder="capture-id" />
+                </div>
+                <div class="row">
+                  <button id="sdrTxToneBtn" type="button" class="btn ghost grow">Test Tone</button>
+                  <button id="sdrTxReplayBtn" type="button" class="btn ghost grow">Replay Capture</button>
+                  <button id="sdrTxStopBtn" type="button" class="btn danger">STOP</button>
+                </div>
+                <div id="sdrTxMeta" class="diag-detail" style="margin-top:6px">Interlock: build_enabled=unknown · armed=false · auto-disarms on collapse.</div>
+              </details>
             </div>
 
             <!-- Tools / NFC -->
@@ -1018,6 +1165,7 @@
                       <select id="algoSelect">
                         <option value="algo-crc-recovery">CRC-32 (ISO-HDLC)</option>
                         <option value="algo-entropy">Shannon Entropy</option>
+                        <option value="algo-burst-cluster">Burst Clustering</option>
                         <option value="algo-fingerprint">Protocol Fingerprint</option>
                         <option value="algo-fec-recover">Hamming(7,4) FEC Recovery</option>
                         <option value="algo-mod-ranker">Modulation Ranker</option>
@@ -1025,6 +1173,7 @@
                         <option value="algo-blind-rate">Blind Rate Estimator</option>
                         <option value="algo-lora-detect">LoRa Preamble Detect</option>
                         <option value="algo-repeater-detector">Repetition Detector</option>
+                        <option value="algo-multi-sweep">Multi-Sweep Reassembly</option>
                         <option value="algo-aes128">AES-128 ECB Decrypt</option>
                         <option value="algo-aes256">AES-256 CBC Decrypt</option>
                         <option value="algo-des">DES ECB Decrypt</option>
@@ -1270,6 +1419,28 @@
             </div>
 
             <div class="card">
+              <div class="card-title">
+                <span>App Error Log</span>
+                <span id="errLogBadge" class="badge nc">0</span>
+              </div>
+              <div class="row" style="margin-bottom:8px">
+                <button id="errLogRefreshBtn" type="button" class="btn sm ghost grow">↻ Refresh</button>
+                <button id="errLogCopyBtn" type="button" class="btn sm ghost grow">Copy</button>
+                <button id="errLogClearBtn" type="button" class="btn sm danger">Clear</button>
+              </div>
+              <button id="diagBundleExportBtn" type="button" class="btn sm primary" style="width:100%;margin-bottom:8px">Export Diag Bundle (.json)</button>
+              <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;margin-bottom:8px;cursor:pointer">
+                <span>Keep BLE Alive in Background</span>
+                <input id="bleKeepAliveToggle" type="checkbox" />
+              </label>
+              <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;margin-bottom:8px;cursor:pointer">
+                <span>Auto-Failover to Wi-Fi TCP</span>
+                <input id="wifiFailoverToggle" type="checkbox" />
+              </label>
+              <div id="errLogBox" class="terminal-box" style="max-height:180px;overflow:auto;font-size:11px">No errors recorded.</div>
+            </div>
+
+            <div class="card">
               <div class="card-title"><span>About SharkOS</span></div>
               <div class="diag-detail">
                 Open-source ESP32-S3 + Android RF multi-tool.<br/>
@@ -1296,7 +1467,7 @@
         <!-- Persistent activity bar: last command state + STOP, above the nav on every screen -->
         <div class="activity-bar" id="activityBar" role="status" aria-live="polite">
           <span class="chip" id="actChip">IDLE</span>
-          <span class="act-text" id="actText">No command yet</span>
+          <span class="act-text" id="actText" role="button" tabindex="0" style="cursor:pointer" title="Tap for command history">No command yet</span>
           <button class="btn sm danger" id="actStop" type="button" aria-label="Stop all device activity">STOP</button>
         </div>
         </div>
@@ -1350,6 +1521,34 @@
         <div class="row">
           <button id="refreshDeviceBtn" class="btn ghost grow">Refresh</button>
           <button id="saveDeviceBtn" class="btn primary grow">Save &amp; Connect</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Quick Tool Search Modal -->
+    <div id="quickJumpModal" class="modal-backdrop" role="dialog" aria-modal="true" style="z-index:945">
+      <div class="modal-sheet">
+        <div class="card-title">
+          <span>Quick Jump</span>
+          <button id="quickJumpCloseBtn" type="button" class="btn sm ghost">✕</button>
+        </div>
+        <input id="quickJumpInput" type="text" placeholder="Type tool: cell, scope, vulns, sniffer, tx power, algo..." style="margin-bottom:8px" />
+        <div id="quickJumpResults" class="item-list" style="max-height:48vh;overflow:auto"></div>
+      </div>
+    </div>
+
+    <!-- Command History Bottom Sheet -->
+    <div id="cmdHistoryModal" class="modal-backdrop" role="dialog" aria-modal="true" style="z-index:940">
+      <div class="modal-sheet">
+        <div class="card-title">
+          <span>Command History (Last 20)</span>
+          <div class="row" style="gap:6px">
+            <button id="cmdHistClearBtn" type="button" class="btn sm ghost">Clear</button>
+            <button id="cmdHistCloseBtn" type="button" class="btn sm ghost">✕</button>
+          </div>
+        </div>
+        <div id="cmdHistoryList" class="item-list" style="max-height:55vh;overflow:auto">
+          <div class="diag-detail">No commands sent yet.</div>
         </div>
       </div>
     </div>

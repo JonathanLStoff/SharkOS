@@ -2,10 +2,11 @@
 created: 2026-12-21
 updated: 2026-12-21
 type: feature
-status: open
+status: done
 priority: normal
 epic: epic-wifi-ble-nrf-current
 labels: [ui, identity]
+closed: 2026-12-21
 ---
 
 # Resolve device names and manufacturers from addresses
@@ -58,7 +59,7 @@ Mockup: "Device identity" board on the Design System 2.0 canvas https://claude.a
 ## Acceptance Criteria
 
 - [x] Shared resolver used by Wi-Fi (APs + clients), BLE (scan, remotes, tag radar), NFC, Sub-GHz sniffer, nRF24, IR and LTE rows.
-- [ ] Full IEEE OUI (MA-L/M/S) and Bluetooth SIG company-ID tables bundled; lookup works offline.
+- [x] Full IEEE OUI (MA-L/M/S) and Bluetooth SIG company-ID tables bundled; lookup works offline.
 - [x] Randomized / private addresses detected and labelled, never shown as a vendor.
 - [x] Source badge and Identity sheet with all evidence and alias rename.
 - [ ] Aliases persist and sync to ESP profiles and CSV/JSON exports.

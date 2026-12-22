@@ -3,6 +3,7 @@
  * Based on ESPARGOS esp-sdr (github.com/ESPARGOS/esp-sdr), via the esp-sdr-zephyr port; rewritten and extended here.
  *
  * Radio core (from esp-sdr receiver.c/chip.h): bring-up, the shared LO and the dump bank.
+ * Modified by SharkOS (2026): reserves Bank 2 only (0x3FCD0000..0x3FCE0000) for heap coexistence.
  */
 
 #include <errno.h>

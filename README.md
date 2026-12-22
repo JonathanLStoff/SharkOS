@@ -233,3 +233,11 @@ MQTT config:
 - port == 1883
 - username == sharkos
 - password == no
+
+---
+
+## License
+
+- **Entire SharkOS repository** (ESP32-S3 firmware, Android companion app, and tools): **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE). This license was adopted **due to upstream copyleft obligations**, not by preference, because the firmware links `external/NoModem` (**AGPL-3.0**, includes srsRAN code) and `components/esp_sdr` (**GPL-3.0-or-later**).
+- **Third-party & submodule credits:** see [NOTICE.md](NOTICE.md) (`external/NoModem` is AGPL-3.0; `components/esp_sdr` is GPL-3.0-or-later; `macaddr-ouidb` is Apache-2.0).
+- Corresponding source is published in this repository (including the `external/NoModem` submodule).

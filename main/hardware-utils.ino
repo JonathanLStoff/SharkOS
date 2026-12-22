@@ -350,7 +350,7 @@ void initTransceivers() {
   if (!cc1101Tx2) cc1101Tx2 = new CC1101_2Transceiver(&cc1101_driver_2);
   if (!loraTx) loraTx = new LoRaTransceiver(&lora);
   if (!nrf1Tx) nrf1Tx = new NRF24Transceiver(&radio1);
-  // nrf2Tx disabled (radio2 removed)
+  if (!nrf2Tx && radioOk_nrf24_2) nrf2Tx = new NRF24Transceiver(&radio2);
 }
 
 // Run poll tasks for all transceivers (called from events or main loop)
@@ -364,7 +364,8 @@ void runTransceiverPollTasks() {
     cc1101Tx2->poll();
   }
   if (loraTx) loraTx->poll();
-  if (nrf1Tx) nrf1Tx->poll();
+  if (nrf1Tx && radioOk_nrf24) nrf1Tx->poll();
+  if (nrf2Tx && radioOk_nrf24_2) nrf2Tx->poll();
   // NOTE: runWifiBleScanTasks() is NO LONGER called here automatically.
   // WiFi/BLE scanning is only triggered on-demand via BLE commands.
   // This prevents WiFi radio from activating on every loop and conflicting
@@ -543,7 +544,7 @@ Adafruit_PN532 nfc(PN532SS_PIN, &SPI);
 
 
 RF24 radio1(CE1_PIN, CSN1_PIN);
-// radio2 REMOVED — only one nRF24 module exists
+RF24 radio2(CE2_PIN, CSN2_PIN);
 
 // CC1101 module (SmartRC Driver)
 ELECHOUSE_CC1101 cc1101_driver_1;
@@ -597,10 +598,10 @@ void deactivateNRF1() {
   digitalWrite(CE1_PIN, LOW);
 }
 
-// void deactivateNRF2() {
-//   digitalWrite(CSN2_PIN, HIGH);
-//   digitalWrite(CE2_PIN, LOW);
-// }
+void deactivateNRF2() {
+  digitalWrite(CSN2_PIN, HIGH);
+  digitalWrite(CE2_PIN, LOW);
+}
 
 void deactivateCC1101() {
   digitalWrite(CC1101_1_CS, HIGH);
@@ -646,8 +647,11 @@ void deviceSetup() {
   // Set pin modes for peripherals (SD is intentionally left uninitialized)
   // pinMode(SD_CS, OUTPUT);
   pinMode(CSN1_PIN, OUTPUT);
-  // second nRF24 module disabled, no CSN2/CE2 pins
   pinMode(CE1_PIN, OUTPUT);
+  pinMode(CSN2_PIN, OUTPUT);
+  pinMode(CE2_PIN, OUTPUT);
+  digitalWrite(CSN2_PIN, HIGH);  // deassert optional 2nd nRF24 CS at boot
+  digitalWrite(CE2_PIN, LOW);
   pinMode(CC1101_1_CS, OUTPUT);
   pinMode(LORA_NSS, OUTPUT);
   pinMode(PN532SS_PIN, OUTPUT);
@@ -837,7 +841,7 @@ void deviceSetup() {
 
   deactivateSD();
   deactivateNRF1();
-  //deactivateNRF2(); // nRF2 disabled
+  deactivateNRF2();
   deactivateCC1101();
   deactivateLoRa();
 

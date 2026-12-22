@@ -853,33 +853,25 @@ void loraSnifferRead() {
 
 
 void irSend(const String &payload) {
-  // IR send placeholder - use existing IR transmit functions if present
-  Serial.print("IR send requested (payload): "); Serial.println(payload);
+  uint16_t addr = 0x04;
+  uint8_t cmd = 0x08;
+  int comma = payload.indexOf(',');
+  if (comma > 0) {
+    addr = (uint16_t)strtoul(payload.substring(0, comma).c_str(), nullptr, 0);
+    cmd  = (uint8_t)strtoul(payload.substring(comma + 1).c_str(), nullptr, 0);
+  } else if (payload.length() > 0) {
+    cmd = (uint8_t)strtoul(payload.c_str(), nullptr, 0);
+  }
+  IrSender.sendNEC(addr, cmd, 0);
+  Serial.printf("[IR] NEC TX addr=0x%04X cmd=0x%02X (payload=%s)\n", addr, cmd, payload.c_str());
   notifyStatus("ir:send:ok");
 }
 
 void handleOngoingTasks() {
   static unsigned long lastScanTime = 0;
 
-  if (scanningRadio && millis() - lastScanTime > 2000) { // Send data every 2 seconds
+  if (scanningRadio && millis() - lastScanTime > 2000) {
     lastScanTime = millis();
-    // Simulate scan results
-    // DynamicJsonDocument doc(512);
-    // doc["Response"]["RadioScanResults"][0]["frequency"] = scanFrequency;
-    // doc["Response"]["RadioScanResults"][0]["rssi"] = random(-100, -50);
-    // doc["Response"]["RadioScanResults"][0]["modulation"] = scanModulation;
-    // // Add more simulated results
-    // doc["Response"]["RadioScanResults"][1]["frequency"] = scanFrequency + 0.1;
-    // doc["Response"]["RadioScanResults"][1]["rssi"] = random(-100, -50);
-    // doc["Response"]["RadioScanResults"][1]["modulation"] = scanModulation;
-
-    // String json;
-    // serializeJson(doc, json);
-    // if (pStatusChar) {
-    //   pStatusChar.setValue(json);
-    //   pStatusChar.notify();
-    // }
-    // Serial.println("Sent scan results: " + json);
   }
 
   if (readingNfc) {
@@ -887,15 +879,35 @@ void handleOngoingTasks() {
     uint8_t uidLength;
     if (nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLength)) {
       JsonDocument doc;
-      doc["Response"]["NfcData"]["uid"] = ""; // Convert uid to string
       String uidStr = "";
       for (uint8_t i = 0; i < uidLength; i++) {
         if (uid[i] < 0x10) uidStr += "0";
         uidStr += String(uid[i], HEX);
       }
+      String dataHex = "";
+      const char *tagType = (uidLength == 7) ? "NTAG" : "MIFARE";
+      if (uidLength == 7) {
+        uint8_t page[4] = {0};
+        if (nfc.ntag2xx_ReadPage(4, page)) {
+          for (int i = 0; i < 4; i++) {
+            char b[3]; snprintf(b, sizeof(b), "%02X", page[i]);
+            dataHex += b;
+          }
+        }
+      } else if (uidLength == 4) {
+        uint8_t keyA[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        uint8_t block[16] = {0};
+        if (nfc.mifareclassic_AuthenticateBlock(uid, uidLength, 4, 0, keyA) &&
+            nfc.mifareclassic_ReadDataBlock(4, block)) {
+          for (int i = 0; i < 16; i++) {
+            char b[3]; snprintf(b, sizeof(b), "%02X", block[i]);
+            dataHex += b;
+          }
+        }
+      }
       doc["Response"]["NfcData"]["uid"] = uidStr;
-      doc["Response"]["NfcData"]["data"] = ""; // Placeholder
-      doc["Response"]["NfcData"]["tag_type"] = "MIFARE";
+      doc["Response"]["NfcData"]["data"] = dataHex;
+      doc["Response"]["NfcData"]["tag_type"] = tagType;
 
       String json;
       serializeJson(doc, json);

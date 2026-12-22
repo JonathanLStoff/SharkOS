@@ -152,6 +152,12 @@ static const char CMD_COAX_BEACON_START[]    = "coax.beacon.start";
 static const char CMD_COAX_BEACON_STOP[]     = "coax.beacon.stop";
 static const char CMD_COAX_BEACON_CONFIG[]   = "coax.beacon.config";
 static const char CMD_COAX_BEACON_STATUS[]   = "coax.beacon.status";
+static const char CMD_SDR_TX_ARM[]           = "sdr.tx.arm";
+static const char CMD_SDR_TX_DISARM[]        = "sdr.tx.disarm";
+static const char CMD_SDR_TX_REPLAY[]        = "sdr.tx.replay";
+static const char CMD_SDR_TX_TONE[]          = "sdr.tx.tone";
+static const char CMD_SDR_TX_STOP[]          = "sdr.tx.stop";
+static const char CMD_SDR_TX_STATUS[]        = "sdr.tx.status";
 
 // Array of all command strings (useful for registration / validation)
 static const char* const SHARKOS_BT_COMMANDS[] = {
@@ -251,7 +257,13 @@ static const char* const SHARKOS_BT_COMMANDS[] = {
     CMD_COAX_BEACON_START,
     CMD_COAX_BEACON_STOP,
     CMD_COAX_BEACON_CONFIG,
-    CMD_COAX_BEACON_STATUS
+    CMD_COAX_BEACON_STATUS,
+    CMD_SDR_TX_ARM,
+    CMD_SDR_TX_DISARM,
+    CMD_SDR_TX_REPLAY,
+    CMD_SDR_TX_TONE,
+    CMD_SDR_TX_STOP,
+    CMD_SDR_TX_STATUS
 };
 
 static const unsigned int SHARKOS_BT_COMMAND_COUNT = sizeof(SHARKOS_BT_COMMANDS) / sizeof(SHARKOS_BT_COMMANDS[0]);

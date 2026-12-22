@@ -11,7 +11,7 @@ set(CELL_SCAN_SRCS
   "${CELL_SCAN_DIR}/sib1.c")
 
 idf_component_register(
-  SRCS "app_sketch.cpp" "ELECHOUSE_CC1101_SRC_DRV.cpp" "disrupt-stubs.cpp" "sdr_arbiter.cpp" "sdr_cell_buffer.cpp" "tx_power.cpp" "gov_sig.cpp" ${CELL_SCAN_SRCS}
+  SRCS "app_sketch.cpp" "ELECHOUSE_CC1101_SRC_DRV.cpp" "disrupt-stubs.cpp" "sdr_arbiter.cpp" "sdr_cell_buffer.cpp" "sdr_tx_interlock.cpp" "sdr_tx.cpp" "tx_power.cpp" "gov_sig.cpp" ${CELL_SCAN_SRCS}
   INCLUDE_DIRS "."
   REQUIRES arduino-esp32 fatfs wear_levelling Adafruit_PN532 Adafruit_BusIO ArduinoJson IRremote PubSubClient RF24 RadioLib
            esp_sdr sdr_os lte_phy board_xtal esp_timer)

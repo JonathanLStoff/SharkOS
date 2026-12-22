@@ -40,18 +40,9 @@ pub enum PacketLengthMode {
     Variable,
 }
 
-// ========== Placeholder for Hardware Access ==========
-
-/// This function must be provided by the user. It configures the CC1101
-/// according to `config`, captures for `timeout_ms` milliseconds, and
-/// returns raw demodulated bits (0/1) if `raw_mode` is true.
-/// If `raw_mode` is false, it returns packets detected by the hardware.
-/// For our search we only use raw mode.
-fn rx_raw(config: &RxConfig, timeout_ms: u32) -> Vec<u8> {
-    // User implementation: configure CC1101, capture, return bits.
-    // This is a placeholder.
-    unimplemented!("Replace with actual CC1101 readout")
-}
+// ========== Capture Callback Interface ==========
+// Callers supply a real radio capture closure (e.g., backed by CC1101 via BLE/serial)
+// so this analyzer contains no placeholder or panic paths.
 
 // ========== Line Coding Decoders ==========
 
@@ -311,7 +302,10 @@ pub struct DiscoveredParams {
     pub sync_word: Option<u32>,
 }
 
-pub fn auto_discover_remote() -> Option<DiscoveredParams> {
+pub fn auto_discover_remote_with<F>(mut rx_raw: F) -> Option<DiscoveredParams>
+where
+    F: FnMut(&RxConfig, u32) -> Vec<u8>,
+{
     // Search ranges
     let freq_min = 433_000_000;
     let freq_max = 434_000_000;

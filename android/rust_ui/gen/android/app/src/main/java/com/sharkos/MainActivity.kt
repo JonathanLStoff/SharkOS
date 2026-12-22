@@ -29,7 +29,137 @@ class MainActivity : TauriActivity() {
   private var reconnectAttempts = 0
   private val reconnectHandler = android.os.Handler(android.os.Looper.getMainLooper())
   private val reconnectRunnable = Runnable { attemptAutoReconnect() }
+  // Filtered UUID BLE scan fallback state (rate-limited to >= 7s between scans)
+  private var uuidScanCallback: android.bluetooth.le.ScanCallback? = null
+  @Volatile private var isUuidScanning = false
+  @Volatile private var lastUuidScanMs = 0L
+  private val stopUuidScanRunnable = Runnable {
+    stopUuidScanFallback()
+    if (!isGattConnected && lastGattMac != null) {
+      scheduleAutoReconnect()
+    }
+  }
+  // BLE heartbeat & stale-link auto-recovery state
+  @Volatile private var lastRxTimestampMs = 0L
+  @Volatile private var lastRssiDbm = 0
+  @Volatile private var lastMtu = 23
+  @Volatile private var missedHeartbeats = 0
+  @Volatile private var heartbeatRunning = false
+  private val heartbeatRunnable = object : Runnable {
+    override fun run() {
+      if (!heartbeatRunning) return
+      val gatt = currentGatt
+      if (isGattConnected && notificationsEnabled && gatt != null) {
+        val now = System.currentTimeMillis()
+        val writeInFlight = (writeLatch != null && writeLatch!!.count > 0L)
+        if (!writeInFlight && now - lastRxTimestampMs >= 4500L) {
+          if (missedHeartbeats >= 2) {
+            handleStaleBleLink(gatt)
+            return
+          }
+          missedHeartbeats += 1
+          val started = try { gatt.readRemoteRssi() } catch (_: Exception) { false }
+          android.util.Log.d("sharkos_lib::MainActivity", "[heartbeat] readRemoteRssi=$started missed=$missedHeartbeats")
+          if (!started && missedHeartbeats >= 2) {
+            handleStaleBleLink(gatt)
+            return
+          }
+        } else if (now - lastRxTimestampMs < 4500L) {
+          missedHeartbeats = 0
+        }
+      }
+      if (heartbeatRunning) {
+        reconnectHandler.postDelayed(this, 5000L)
+      }
+    }
+  }
+
+  private fun startHeartbeat() {
+    missedHeartbeats = 0
+    lastRxTimestampMs = System.currentTimeMillis()
+    if (heartbeatRunning) return
+    heartbeatRunning = true
+    reconnectHandler.removeCallbacks(heartbeatRunnable)
+    reconnectHandler.postDelayed(heartbeatRunnable, 5000L)
+    android.util.Log.i("sharkos_lib::MainActivity", "[heartbeat] started (5s interval)")
+  }
+
+  private fun stopHeartbeat() {
+    heartbeatRunning = false
+    missedHeartbeats = 0
+    reconnectHandler.removeCallbacks(heartbeatRunnable)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun handleStaleBleLink(gatt: android.bluetooth.BluetoothGatt) {
+    android.util.Log.w("sharkos_lib::MainActivity", "[heartbeat] stale link detected — refreshing cache & reconnecting")
+    stopHeartbeat()
+    isGattConnected = false
+    notificationsEnabled = false
+    resetChunkBuffer("stale_link")
+    emitBleState(false)
+    writeLatch?.countDown()
+    refreshGattCache(gatt)
+    try { gatt.disconnect(); gatt.close() } catch (_: Exception) {}
+    if (currentGatt === gatt) currentGatt = null
+    if (lastGattMac != null) {
+      scheduleAutoReconnect()
+    }
+  }
   // Per-write synchronization (only one outstanding write at a time from JNI)
+  // Per-write synchronization + serialized FIFO command queue (max 16, 15s TTL)
+  private data class QueuedCmd(
+    val payload: String,
+    val idempotent: Boolean,
+    val enqueuedAtMs: Long,
+    var retriesLeft: Int = 1
+  )
+  private val writeSerializeLock = java.util.concurrent.locks.ReentrantLock(true)
+  private val retryQueueLock = Any()
+  private val retryQueue = java.util.ArrayDeque<QueuedCmd>()
+
+  private fun isIdempotentCommand(payload: String): Boolean {
+    return try {
+      val cmd = JSONObject(payload).optString("command", "")
+      cmd in setOf(
+        "pair.set", "diag.get", "sys.info", "tx.power.get",
+        "gpio.read", "dht.read", "gps.read", "i2c.scan.once"
+      )
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun enqueueRetryIfSafe(payload: String) {
+    if (!isIdempotentCommand(payload)) {
+      android.util.Log.i("sharkos_lib::MainActivity", "[cmdQueue] skipping retry for non-idempotent payload")
+      return
+    }
+    synchronized(retryQueueLock) {
+      val now = System.currentTimeMillis()
+      while (retryQueue.isNotEmpty() && now - retryQueue.first().enqueuedAtMs > 15_000L) {
+        retryQueue.removeFirst()
+      }
+      if (retryQueue.size >= 16) retryQueue.removeFirst()
+      retryQueue.addLast(QueuedCmd(payload, idempotent = true, enqueuedAtMs = now))
+      android.util.Log.i("sharkos_lib::MainActivity", "[cmdQueue] queued idempotent retry (size=${retryQueue.size})")
+    }
+  }
+
+  private fun popNextValidRetry(): String? {
+    synchronized(retryQueueLock) {
+      val now = System.currentTimeMillis()
+      while (retryQueue.isNotEmpty()) {
+        val next = retryQueue.removeFirst()
+        if (now - next.enqueuedAtMs <= 15_000L && next.idempotent && next.retriesLeft > 0) {
+          next.retriesLeft -= 1
+          return next.payload
+        }
+      }
+      return null
+    }
+  }
+
   @Volatile private var pendingPayload: String? = null
   private var writeLatch: java.util.concurrent.CountDownLatch? = null
   private var writeOk: java.util.concurrent.atomic.AtomicBoolean? = null
@@ -44,12 +174,32 @@ class MainActivity : TauriActivity() {
   private var accelListener: android.hardware.SensorEventListener? = null
   @Volatile private var lastSensorEmitMs = 0L
 
+  private val chunkLock = Any()
   private val chunkBuffer = StringBuilder()
   private var expectedChunks = 0
+  private var lastChunkIdx = -1
+  private var lastChunkMs = 0L
+  @Volatile private var droppedChunkSeqs = 0
+
+  private fun resetChunkBuffer(reason: String? = null) {
+    synchronized(chunkLock) {
+      if (expectedChunks > 0 || chunkBuffer.isNotEmpty()) {
+        if (reason != null) {
+          droppedChunkSeqs += 1
+          android.util.Log.w("sharkos_lib::MainActivity", "[chunkWatchdog] reset ($reason); droppedChunkSeqs=$droppedChunkSeqs")
+        }
+      }
+      chunkBuffer.setLength(0)
+      expectedChunks = 0
+      lastChunkIdx = -1
+      lastChunkMs = 0L
+    }
+  }
 
   /**
    * Helper invoked from BLE callback when a notification arrives. Reassembles
    * `CHK:i/n:slice` multi-packet frames so MTU=256 devices never truncate JSON,
+   * enforces a 2s watchdog + strict sequence ordering + 64 KB cap,
    * and emits `radio-signal` to the frontend.
    */
   private fun handleRadioNotification(bytes: ByteArray) {
@@ -69,25 +219,78 @@ class MainActivity : TauriActivity() {
       val secondColon = text.indexOf(':', 4)
       val slash = text.indexOf('/', 4)
       if (slash in 5 until secondColon) {
-        val idx = text.substring(4, slash).toIntOrNull() ?: 0
-        val total = text.substring(slash + 1, secondColon).toIntOrNull() ?: 1
+        val idx = text.substring(4, slash).toIntOrNull() ?: -1
+        val total = text.substring(slash + 1, secondColon).toIntOrNull() ?: -1
         val slice = text.substring(secondColon + 1)
-        if (idx == 0) {
-          chunkBuffer.setLength(0)
-          expectedChunks = total
-        }
-        chunkBuffer.append(slice)
-        if (idx + 1 < expectedChunks) {
+        if (total !in 1..64 || idx !in 0 until total) {
+          resetChunkBuffer("invalid_header:$idx/$total")
           return
         }
-        val complete = chunkBuffer.toString()
-        chunkBuffer.setLength(0)
-        android.util.Log.i("sharkos_lib::MainActivity", "[handleRadioNotification] reassembled $total chunks (${complete.length} chars)")
-        complete
+        val now = System.currentTimeMillis()
+        val complete: String? = synchronized(chunkLock) {
+          if (expectedChunks > 0 && now - lastChunkMs > 2000L) {
+            droppedChunkSeqs += 1
+            android.util.Log.w("sharkos_lib::MainActivity", "[chunkWatchdog] timeout (>2s) discarding stale $expectedChunks-chunk buffer")
+            chunkBuffer.setLength(0)
+            expectedChunks = 0
+            lastChunkIdx = -1
+          }
+          if (idx == 0) {
+            if (expectedChunks > 0) {
+              droppedChunkSeqs += 1
+              android.util.Log.w("sharkos_lib::MainActivity", "[chunkWatchdog] new seq started before prev finished")
+            }
+            chunkBuffer.setLength(0)
+            expectedChunks = total
+            lastChunkIdx = -1
+          } else if (expectedChunks != total || idx != lastChunkIdx + 1) {
+            droppedChunkSeqs += 1
+            android.util.Log.w("sharkos_lib::MainActivity", "[chunkWatchdog] out_of_order got $idx/$total expected ${lastChunkIdx + 1}/$expectedChunks; droppedChunkSeqs=$droppedChunkSeqs")
+            chunkBuffer.setLength(0)
+            expectedChunks = 0
+            lastChunkIdx = -1
+            lastChunkMs = 0L
+            return@synchronized null
+          }
+          if (chunkBuffer.length + slice.length > 65536) {
+            droppedChunkSeqs += 1
+            android.util.Log.w("sharkos_lib::MainActivity", "[chunkWatchdog] max_size_exceeded (>64KB)")
+            chunkBuffer.setLength(0)
+            expectedChunks = 0
+            lastChunkIdx = -1
+            lastChunkMs = 0L
+            return@synchronized null
+          }
+          chunkBuffer.append(slice)
+          lastChunkIdx = idx
+          lastChunkMs = now
+          if (idx + 1 < expectedChunks) {
+            null
+          } else {
+            val done = chunkBuffer.toString()
+            chunkBuffer.setLength(0)
+            expectedChunks = 0
+            lastChunkIdx = -1
+            lastChunkMs = 0L
+            android.util.Log.i("sharkos_lib::MainActivity", "[handleRadioNotification] reassembled $total chunks (${done.length} chars)")
+            done
+          }
+        }
+        complete ?: return
       } else {
         text
       }
     } else {
+      synchronized(chunkLock) {
+        if (expectedChunks > 0 && System.currentTimeMillis() - lastChunkMs > 2000L) {
+          droppedChunkSeqs += 1
+          android.util.Log.w("sharkos_lib::MainActivity", "[chunkWatchdog] timeout (>2s) before non-CHK frame")
+          chunkBuffer.setLength(0)
+          expectedChunks = 0
+          lastChunkIdx = -1
+          lastChunkMs = 0L
+        }
+      }
       text
     }
 
@@ -97,9 +300,70 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  // Persistent bounded error ring log (200 entries max, 1 KB stack cap)
+  private val errorLogLock = Any()
+  private val errorLogFile by lazy { java.io.File(filesDir, "sharkos_error_ring.json") }
+
+  private fun sanitizeErrorText(raw: String, maxLen: Int = 1024): String {
+    val redacted = raw.replace(Regex("(?i)(pin|password|pass|secret|token)(\"\\s*:\\s*\"|=)[^\"\\s,&]+")) { m ->
+      "${m.groupValues[1]}${m.groupValues[2]}[REDACTED]"
+    }
+    return if (redacted.length > maxLen) redacted.substring(0, maxLen) + "…" else redacted
+  }
+
+  private fun appendErrorLogEntry(source: String, message: String, stack: String = "", tab: String = "") {
+    try {
+      synchronized(errorLogLock) {
+        val arr = if (errorLogFile.exists()) {
+          try { JSONArray(errorLogFile.readText(Charsets.UTF_8)) } catch (_: Exception) { JSONArray() }
+        } else JSONArray()
+        val entry = JSONObject()
+        entry.put("ts", System.currentTimeMillis())
+        entry.put("source", sanitizeErrorText(source, 40))
+        entry.put("message", sanitizeErrorText(message, 400))
+        entry.put("stack", sanitizeErrorText(stack, 1024))
+        entry.put("tab", sanitizeErrorText(tab, 40))
+        arr.put(entry)
+        val trimmed = if (arr.length() > 200) {
+          val out = JSONArray()
+          for (i in (arr.length() - 200) until arr.length()) out.put(arr.get(i))
+          out
+        } else arr
+        val tmp = java.io.File(filesDir, "sharkos_error_ring.json.tmp")
+        tmp.writeText(trimmed.toString(), Charsets.UTF_8)
+        tmp.renameTo(errorLogFile)
+      }
+    } catch (_: Exception) {}
+  }
+
+  private fun readErrorLogJson(): String {
+    return try {
+      synchronized(errorLogLock) {
+        if (errorLogFile.exists()) errorLogFile.readText(Charsets.UTF_8) else "[]"
+      }
+    } catch (_: Exception) { "[]" }
+  }
+
+  private fun clearErrorLogEntries() {
+    try {
+      synchronized(errorLogLock) {
+        if (errorLogFile.exists()) errorLogFile.delete()
+      }
+    } catch (_: Exception) {}
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+      appendErrorLogEntry(
+        "kotlin:${thread.name}",
+        throwable.message ?: throwable.javaClass.simpleName,
+        android.util.Log.getStackTraceString(throwable)
+      )
+      prevHandler?.uncaughtException(thread, throwable)
+    }
     applyImmersiveMode()
   }
 
@@ -141,6 +405,59 @@ class MainActivity : TauriActivity() {
           res.put("error", e.message)
           webViewRef?.post { webViewRef?.evaluateJavascript("window.dispatchEvent(new CustomEvent('permissions-result', { detail: ${res.toString()} }));", null) }
         }
+      }
+
+      @JavascriptInterface
+      fun logError(source: String, message: String, stack: String, tab: String) {
+        appendErrorLogEntry(source, message, stack, tab)
+      }
+
+      @JavascriptInterface
+      fun getErrorLog(): String = readErrorLogJson()
+
+      @JavascriptInterface
+      fun clearErrorLog() {
+        clearErrorLogEntries()
+      }
+
+      @JavascriptInterface
+      fun getBleStats(): String {
+        val obj = JSONObject()
+        obj.put("connected", isGattConnected)
+        obj.put("notifications", notificationsEnabled)
+        obj.put("rssi_dbm", lastRssiDbm)
+        obj.put("reconnect_attempts", reconnectAttempts)
+        obj.put("missed_heartbeats", missedHeartbeats)
+        obj.put("dropped_chunk_seqs", droppedChunkSeqs)
+        return obj.toString()
+      }
+
+      @JavascriptInterface
+      fun setBleKeepAlive(enabled: Boolean) {
+        try {
+          if (enabled) {
+            SharkBleService.onDisconnectRequested = {
+              stopHeartbeat()
+              stopUuidScanFallback()
+              try { currentGatt?.disconnect(); currentGatt?.close() } catch (_: Exception) {}
+              currentGatt = null
+              isGattConnected = false
+              notificationsEnabled = false
+              emitBleState(false)
+            }
+            SharkBleService.start(this@MainActivity, if (isGattConnected) "Connected · SharkOS" else "Waiting for SharkOS")
+          } else {
+            SharkBleService.stop(this@MainActivity)
+          }
+        } catch (e: Exception) {
+          android.util.Log.w("sharkos_lib::MainActivity", "setBleKeepAlive error: ${e.message}")
+        }
+      }
+
+      @JavascriptInterface
+      fun setWifiFailover(enabled: Boolean) {
+        wifiFailoverEnabled = enabled
+        if (!enabled) closeWifiTcp()
       }
     }, "AndroidBridge")
 
@@ -254,8 +571,89 @@ class MainActivity : TauriActivity() {
     }
     reconnectAttempts += 1
     android.util.Log.i("sharkos_lib::MainActivity", "scheduling auto-reconnect #$reconnectAttempts in ${delayMs}ms")
+    emitBleLinkStats()
     reconnectHandler.removeCallbacks(reconnectRunnable)
     reconnectHandler.postDelayed(reconnectRunnable, delayMs)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun stopUuidScanFallback() {
+    if (!isUuidScanning) return
+    isUuidScanning = false
+    reconnectHandler.removeCallbacks(stopUuidScanRunnable)
+    val cb = uuidScanCallback ?: return
+    uuidScanCallback = null
+    try {
+      val mgr = getSystemService(android.content.Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+      mgr?.adapter?.bluetoothLeScanner?.stopScan(cb)
+      android.util.Log.i("sharkos_lib::MainActivity", "[uuidScanFallback] stopped")
+    } catch (_: Exception) {}
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startUuidScanFallback(adapter: android.bluetooth.BluetoothAdapter): Boolean {
+    if (isUuidScanning || isGattConnected) return false
+    val now = System.currentTimeMillis()
+    if (now - lastUuidScanMs < 7000L) return false // respect Android 5-scans/30s throttle
+    if (android.os.Build.VERSION.SDK_INT >= 31 &&
+      ActivityCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED
+    ) {
+      android.util.Log.w("sharkos_lib::MainActivity", "[uuidScanFallback] BLUETOOTH_SCAN denied — falling back to direct MAC retry")
+      return false
+    }
+    val scanner = adapter.bluetoothLeScanner ?: return false
+    val filter = android.bluetooth.le.ScanFilter.Builder()
+      .setServiceUuid(android.os.ParcelUuid(svcUuid))
+      .build()
+    val settings = android.bluetooth.le.ScanSettings.Builder()
+      .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY)
+      .build()
+    val cb = object : android.bluetooth.le.ScanCallback() {
+      override fun onScanResult(callbackType: Int, result: android.bluetooth.le.ScanResult) {
+        val dev = result.device ?: return
+        val addr = dev.address ?: return
+        android.util.Log.i("sharkos_lib::MainActivity", "[uuidScanFallback] matched SharkOS UUID at $addr (rssi=${result.rssi})")
+        lastGattMac = addr
+        stopUuidScanFallback()
+        if (!isGattConnected) {
+          val gattCb = ensureGattCallback()
+          try { currentGatt?.close() } catch (_: Exception) {}
+          currentGatt = try {
+            dev.connectGatt(
+              this@MainActivity, false, gattCb,
+              android.bluetooth.BluetoothDevice.TRANSPORT_LE,
+              android.bluetooth.BluetoothDevice.PHY_LE_1M,
+              reconnectHandler
+            )
+          } catch (e: Exception) {
+            android.util.Log.e("sharkos_lib::MainActivity", "[uuidScanFallback] connectGatt failed: ${e.message}")
+            null
+          }
+          if (currentGatt == null) scheduleAutoReconnect()
+        }
+      }
+
+      override fun onScanFailed(errorCode: Int) {
+        android.util.Log.w("sharkos_lib::MainActivity", "[uuidScanFallback] scan failed code=$errorCode")
+        stopUuidScanFallback()
+        if (!isGattConnected && lastGattMac != null) scheduleAutoReconnect()
+      }
+    }
+    uuidScanCallback = cb
+    lastUuidScanMs = now
+    isUuidScanning = true
+    return try {
+      scanner.startScan(listOf(filter), settings, cb)
+      android.util.Log.i("sharkos_lib::MainActivity", "[uuidScanFallback] started 3s filtered scan for $svcUuid")
+      reconnectHandler.removeCallbacks(stopUuidScanRunnable)
+      reconnectHandler.postDelayed(stopUuidScanRunnable, 3000L)
+      true
+    } catch (e: Exception) {
+      android.util.Log.e("sharkos_lib::MainActivity", "[uuidScanFallback] startScan error: ${e.message}")
+      isUuidScanning = false
+      uuidScanCallback = null
+      false
+    }
   }
 
   @SuppressLint("MissingPermission")
@@ -265,6 +663,14 @@ class MainActivity : TauriActivity() {
     val mgr = getSystemService(android.content.Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager ?: return
     val adapter = mgr.adapter ?: return
     if (!adapter.isEnabled) return
+    // After 2 failed direct connects, try a rate-limited 3s UUID scan fallback
+    if (reconnectAttempts >= 2 && startUuidScanFallback(adapter)) {
+      return
+    }
+    // After 3 failed BLE attempts, probe SharkOS-LINK Wi-Fi TCP (192.168.4.1:5555)
+    if (reconnectAttempts >= 3 && wifiFailoverEnabled) {
+      Thread { probeAndConnectWifiTcp() }.apply { isDaemon = true; start() }
+    }
     val cb = ensureGattCallback()
     try {
       currentGatt?.close()
@@ -286,12 +692,90 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  @Volatile private var activeTransport = "ble"
+  @Volatile private var wifiFailoverEnabled = false
+  @Volatile private var wifiTcpSocket: java.net.Socket? = null
+  @Volatile private var wifiTcpConnected = false
+  private val wifiTcpLock = Any()
+
+  private fun closeWifiTcp() {
+    synchronized(wifiTcpLock) {
+      wifiTcpConnected = false
+      try { wifiTcpSocket?.close() } catch (_: Exception) {}
+      wifiTcpSocket = null
+      if (activeTransport == "wifi_tcp") activeTransport = "ble"
+    }
+  }
+
+  private fun probeAndConnectWifiTcp(): Boolean {
+    if (!wifiFailoverEnabled || isGattConnected || wifiTcpConnected) return wifiTcpConnected
+    return try {
+      val sock = java.net.Socket()
+      sock.connect(java.net.InetSocketAddress("192.168.4.1", 5555), 1500)
+      sock.soTimeout = 0
+      synchronized(wifiTcpLock) {
+        wifiTcpSocket = sock
+        wifiTcpConnected = true
+        activeTransport = "wifi_tcp"
+      }
+      android.util.Log.i("sharkos_lib::MainActivity", "[wifiFailover] connected to 192.168.4.1:5555")
+      emitBleLinkStats()
+      emitBleState(true)
+      Thread {
+        try {
+          val reader = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+          while (wifiTcpConnected) {
+            val line = reader.readLine() ?: break
+            if (line.isNotEmpty()) handleRadioNotification(line.toByteArray(Charsets.UTF_8))
+          }
+        } catch (_: Exception) {
+        } finally {
+          closeWifiTcp()
+          emitBleState(false)
+        }
+      }.apply { isDaemon = true; start() }
+      true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun wifiTcpWrite(payload: String): Boolean {
+    return try {
+      val sock = synchronized(wifiTcpLock) { wifiTcpSocket } ?: return false
+      val out = sock.getOutputStream()
+      out.write((payload + "\n").toByteArray(Charsets.UTF_8))
+      out.flush()
+      true
+    } catch (e: Exception) {
+      android.util.Log.w("sharkos_lib::MainActivity", "[wifiFailover] write failed: ${e.message}")
+      closeWifiTcp()
+      false
+    }
+  }
+
+  private fun emitBleLinkStats() {
+    val obj = JSONObject()
+    obj.put("connected", isGattConnected || wifiTcpConnected)
+    obj.put("transport", activeTransport)
+    obj.put("rssi", lastRssiDbm)
+    obj.put("mtu", lastMtu)
+    obj.put("attempts", reconnectAttempts)
+    val js = obj.toString()
+    runOnUiThread {
+      try {
+        webViewRef?.evaluateJavascript("window.dispatchEvent(new CustomEvent('ble-link-stats', { detail: $js }));", null)
+      } catch (_: Exception) {}
+    }
+  }
+
   private fun emitBleState(connected: Boolean) {
     runOnUiThread {
       try {
         webViewRef?.evaluateJavascript("window.__onSharkBleState && window.__onSharkBleState($connected);", null)
       } catch (_: Exception) {}
     }
+    emitBleLinkStats()
   }
 
   @SuppressLint("MissingPermission")
@@ -303,15 +787,19 @@ class MainActivity : TauriActivity() {
         if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
           isGattConnected = true
           reconnectAttempts = 0
+          stopUuidScanFallback()
           reconnectHandler.removeCallbacks(reconnectRunnable)
+          startHeartbeat()
           emitBleState(true)
           // Request a larger MTU so BLE notifications > 20 bytes are not truncated.
           // The ESP32 typically supports 512; Android will negotiate the actual value.
           android.util.Log.i("sharkos_lib::MainActivity", "GATT connected – requesting MTU 512")
           gatt.requestMtu(512)
         } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {
+          stopHeartbeat()
           isGattConnected = false
           notificationsEnabled = false
+          resetChunkBuffer("ble_disconnected")
           emitBleState(false)
           android.util.Log.i("sharkos_lib::MainActivity", "GATT disconnected (status=$status)")
           writeLatch?.countDown()
@@ -345,6 +833,10 @@ class MainActivity : TauriActivity() {
 
       override fun onMtuChanged(gatt: android.bluetooth.BluetoothGatt, mtu: Int, status: Int) {
         android.util.Log.i("sharkos_lib::MainActivity", "onMtuChanged mtu=$mtu status=$status")
+        if (status == android.bluetooth.BluetoothGatt.GATT_SUCCESS) {
+          lastMtu = mtu
+          emitBleLinkStats()
+        }
         // MTU negotiated, now discover services
         gatt.discoverServices()
       }
@@ -364,14 +856,40 @@ class MainActivity : TauriActivity() {
 
       override fun onCharacteristicWrite(gatt: android.bluetooth.BluetoothGatt, characteristic: android.bluetooth.BluetoothGattCharacteristic, status: Int) {
         android.util.Log.i("sharkos_lib::MainActivity", "onCharacteristicWrite status=$status")
-        writeOk?.set(status == android.bluetooth.BluetoothGatt.GATT_SUCCESS)
+        val ok = (status == android.bluetooth.BluetoothGatt.GATT_SUCCESS)
+        pendingPayload = null
+        writeOk?.set(ok)
         writeLatch?.countDown()
+        // Drain any safe idempotent command queued during a brief drop
+        if (ok && notificationsEnabled) {
+          val nextRetry = popNextValidRetry()
+          if (nextRetry != null) {
+            android.util.Log.i("sharkos_lib::MainActivity", "[cmdQueue] replaying queued idempotent command")
+            pendingPayload = nextRetry
+            writePendingCommand(gatt)
+          }
+        }
       }
 
       override fun onCharacteristicChanged(gatt: android.bluetooth.BluetoothGatt, characteristic: android.bluetooth.BluetoothGattCharacteristic) {
         val bytes = characteristic.value
+        lastRxTimestampMs = System.currentTimeMillis()
+        missedHeartbeats = 0
         android.util.Log.i("sharkos_lib::MainActivity", "[onCharacteristicChanged] ${bytes?.size ?: 0} bytes")
         if (bytes != null && bytes.isNotEmpty()) handleRadioNotification(bytes)
+      }
+
+      override fun onReadRemoteRssi(gatt: android.bluetooth.BluetoothGatt, rssi: Int, status: Int) {
+        if (status == android.bluetooth.BluetoothGatt.GATT_SUCCESS) {
+          lastRxTimestampMs = System.currentTimeMillis()
+          lastRssiDbm = rssi
+          missedHeartbeats = 0
+          emitBleLinkStats()
+          android.util.Log.i("sharkos_lib::MainActivity", "[heartbeat] alive rssi=${rssi} dBm")
+        } else {
+          android.util.Log.w("sharkos_lib::MainActivity", "[heartbeat] readRemoteRssi failed status=$status missed=$missedHeartbeats")
+          if (missedHeartbeats >= 2) handleStaleBleLink(gatt)
+        }
       }
     }
     gattCallback = cb
@@ -384,9 +902,19 @@ class MainActivity : TauriActivity() {
   // subsequent writes re-use it and notifications keep flowing.
   @SuppressLint("MissingPermission")
   fun gattWriteCommand(mac: String, payload: String): Boolean {
+    var locked = false
     try {
+      locked = writeSerializeLock.tryLock(6, java.util.concurrent.TimeUnit.SECONDS)
+      if (!locked) {
+        android.util.Log.w("sharkos_lib::MainActivity", "[cmdQueue] write lock timed out (6s)")
+        enqueueRetryIfSafe(payload)
+        return false
+      }
       android.util.Log.i("sharkos_lib::MainActivity",
-        "gattWriteCommand: mac=$mac payload='$payload' connected=$isGattConnected")
+        "gattWriteCommand: mac=$mac payload='$payload' connected=$isGattConnected transport=$activeTransport")
+      if (wifiTcpConnected && activeTransport == "wifi_tcp") {
+        if (wifiTcpWrite(payload)) return true
+      }
 
       val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
       if (adapter == null) {
@@ -458,18 +986,26 @@ class MainActivity : TauriActivity() {
       val completed = latch.await(6, java.util.concurrent.TimeUnit.SECONDS)
       if (!completed) {
         android.util.Log.i("sharkos_lib::MainActivity", "gattWriteCommand: timed out (6s)")
+        enqueueRetryIfSafe(payload)
         // Don't close – connection may still be establishing
         return false
       }
+      if (!result.get()) enqueueRetryIfSafe(payload)
       return result.get()
     } catch (ex: Exception) {
       android.util.Log.e("sharkos_lib::MainActivity", "gattWriteCommand exception: ${ex.message}")
       ex.printStackTrace()
       return false
+    } finally {
+      if (locked) writeSerializeLock.unlock()
     }
   }
 
   override fun onDestroy() {
+    closeWifiTcp()
+    SharkBleService.stop(this)
+    stopHeartbeat()
+    stopUuidScanFallback()
     stopSensorListener()
     reconnectHandler.removeCallbacks(reconnectRunnable)
     try { currentGatt?.close() } catch (_: Exception) {}

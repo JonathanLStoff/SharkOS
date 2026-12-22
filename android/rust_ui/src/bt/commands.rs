@@ -332,6 +332,12 @@ fn make_bt_command_map() -> HashMap<String, String> {
     m.insert("nfc.reader.detect".into(), "Probe for nearby 13.56 MHz NFC reader field & APDUs.".into());
     m.insert("ble.track.start".into(), "Start live RSSI Geiger/Radar tracker for target BLE MAC.".into());
     m.insert("ble.track.stop".into(), "Stop BLE RSSI Geiger/Radar tracker.".into());
+    m.insert("sdr.tx.arm".into(), "Arm SDR TX session with explicit frequency allowlist. Params: { token, freq_allow: [float] }".into());
+    m.insert("sdr.tx.disarm".into(), "Disarm SDR TX session and clear allowlist. No params.".into());
+    m.insert("sdr.tx.replay".into(), "Replay stored I/Q capture through TX interlock. Params: { capture_id, freq, power, duration_s }".into());
+    m.insert("sdr.tx.tone".into(), "Emit bounded test tone through TX interlock. Params: { freq, power, duration_s }".into());
+    m.insert("sdr.tx.stop".into(), "Abort any active SDR TX window immediately. No params.".into());
+    m.insert("sdr.tx.status".into(), "Query SDR TX interlock state, allowlist, caps, and last TX/reject. No params.".into());
 
     m
 }

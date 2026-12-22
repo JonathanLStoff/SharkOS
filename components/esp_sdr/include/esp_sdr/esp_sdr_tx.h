@@ -55,6 +55,10 @@ void esp_sdr_tx_loop_end(void);
  * -ETIMEDOUT (a bank did not finish). */
 int esp_sdr_tx_fire_frame(const size_t counts[3], uint32_t target_cycle);
 
+/* Single-bank (reserved Bank 2: 0x3FCD0000..0x3FCE0000) hardware-timed DAC burst.
+ * Safe when Banks 0 & 1 are returned to the heap. */
+int esp_sdr_tx_fire_bank2(size_t count);
+
 #ifdef __cplusplus
 }
 #endif

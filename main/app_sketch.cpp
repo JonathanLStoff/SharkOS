@@ -79,6 +79,7 @@ static unsigned long cmdLedUntilMs = 0;     // transient override expiry (ms)
 
 #include "events.h"
 #include "sdr_arbiter.h"
+#include "sdr_tx_interlock.h"
 #include "tx_power.h"
 #include "gov_sig.h"
 
@@ -1129,20 +1130,94 @@ void handlebadusbmenu() {
 
 
 #line 1 "C:\\Users\\legoc\\Desktop\\Code_Projects\\SharkOS\\main\\ble-emulator.ino"
-// BLE emulator / connectionless advertisement blaster.
+// ─────────────────────────────────────────────────────────────────────────
+// BLE emulator / connectionless advertisement blaster (arduino-esp32 v4 BLE)
 //
-// TODO(v4-BLE): This used the arduino-esp32 v3.x advertising API
-// (BLEAdvertisementData.addData/setFlags/setCompleteServices, adv->setMinInterval,
-// BLEDevice::setOwnAddr / setPower). arduino-esp32 4.0.0 reshaped BLEAdvertising into a
-// value handle with setInterval(min,max) and a unified own-address API. During the
-// ESP-IDF 6.1.1 merge this feature is stubbed so the core GATT server transport builds
-// first; re-port against the v4 BLEAdvertising/BLEAdvertisementData handles to restore it.
+// Makes the ESP32 advertise ("emulate") a target BLE device so a nearby
+// central believes it has found that device. Triggered over the SharkOS BLE
+// or Wi-Fi control link by `ble.emulate.start` / `ble.blast` / `ble.emulate.stop`.
+//
+// What it does:
+//   - Rewrites the outgoing advertisement using the v4 BLEAdvertising /
+//     BLEAdvertisementData value-handle API (name, optional 16/32/128-bit
+//     service UUID, manufacturer-specific data, or raw AD payload via raw_hex).
+//   - Optionally (spoof_mac:true) switches to a static-random address
+//     (top two bits forced to 0xC0 per BT Core Spec) via BLE.setOwnAddress /
+//     BLE.setOwnAddressType(BTAddress::Type::Random).
+//   - Optionally boosts TX power to +9 dBm (max_power:true) and restores the
+//     previous power level on stop.
+//   - Supports bounded connectionless bursts via duration_ms / goes, stopped
+//     automatically from ble_emulate_tick().
+//   - ble_emulate_stop() restores the public address type, saved TX power,
+//     and normal "SharkOS" service advertisement without dropping GATT.
+// ─────────────────────────────────────────────────────────────────────────
 #include "globals.h"
 #include <BLE.h>
+#include <vector>
+
+// SharkOS primary service UUID (kept in sync with BLE_SERVICE_UUID in
+// hardware-utils.ino). Declared locally so this file does not depend on
+// sketch concatenation order.
+static const char *kSharkosServiceUuid = "4fafc201-1fbd-459e-8fcc-c5c9c331914b";
 
 // Runtime emulator state (visible via globals.h extern).
 bool   g_bleEmulating = false;
 String g_bleEmulateName = String();
+
+static bool     g_bleMacSpoofed = false;
+static bool     g_blePowerBoosted = false;
+static int8_t   g_bleSavedPowerDbm = 0;
+static uint32_t g_bleStopAtMs = 0;
+
+static void ble_emulate_hex_to_bytes(const String &hex, std::vector<uint8_t> &out) {
+  out.clear();
+  int hi = -1;
+  for (size_t i = 0; i < hex.length(); ++i) {
+    char c = hex.charAt(i);
+    int v;
+    if (c >= '0' && c <= '9') v = c - '0';
+    else if (c >= 'a' && c <= 'f') v = 10 + (c - 'a');
+    else if (c >= 'A' && c <= 'F') v = 10 + (c - 'A');
+    else continue; // skip separators (':', '-', spaces)
+    if (hi < 0) {
+      hi = v;
+    } else {
+      out.push_back((uint8_t)((hi << 4) | v));
+      hi = -1;
+    }
+  }
+}
+
+// Parse "AA:BB:CC:DD:EE:FF" (or "aabbccddeeff") into a NimBLE little-endian
+// address array (out[0] = LSB, out[5] = MSB).
+static bool ble_emulate_parse_mac(const String &macStr, uint8_t out[6]) {
+  std::vector<uint8_t> bytes;
+  ble_emulate_hex_to_bytes(macStr, bytes);
+  if (bytes.size() != 6) return false;
+  for (int i = 0; i < 6; ++i) out[i] = bytes[5 - i];
+  return true;
+}
+
+static String ble_emulate_format_mac(const uint8_t addr[6]) {
+  char buf[18];
+  snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+           addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
+  return String(buf);
+}
+
+static void ble_emulate_restore_sharkos_adv(BLEAdvertising &adv) {
+  adv.reset();
+  adv.setType(BLEAdvType::ConnectableScannable);
+  adv.setInterval(100, 160);
+
+  BLEAdvertisementData restore;
+  restore.setFlags(BLEAdvFlag::GeneralDisc | BLEAdvFlag::BrEdrNotSupported);
+  restore.setName("SharkOS");
+  restore.addServiceUUID(BLEUUID(kSharkosServiceUuid));
+  adv.setAdvertisementData(restore);
+  adv.setScanResponse(true);
+  adv.start(0);
+}
 
 String ble_emulate_start(const String &name,
                          const String &serviceUuid,
@@ -1153,20 +1228,225 @@ String ble_emulate_start(const String &name,
                          uint32_t durationMs,
                          uint16_t goes,
                          bool maxPower = false) {
-  (void)name; (void)serviceUuid; (void)manufacturerHex; (void)macStr;
-  (void)spoofMac; (void)rawHex; (void)durationMs; (void)goes; (void)maxPower;
-  g_bleEmulating = false;
-  return String("{\"ble_emulate\":{\"active\":false,\"error\":\"emulator_offline_pending_v4_adv_port\"}}");
+  BLEAdvertising adv = BLE.getAdvertising();
+  if (!adv) {
+    g_bleEmulating = false;
+    return String("{\"ble_emulate\":{\"active\":false,\"error\":\"no_advertising\"}}");
+  }
+
+  adv.stop();
+  adv.reset();
+
+  // Restore any prior spoof/power overrides cleanly before reconfiguring.
+  if (g_bleMacSpoofed) {
+    BLE.setOwnAddressType(BTAddress::Type::Public);
+    g_bleMacSpoofed = false;
+  }
+  if (g_blePowerBoosted) {
+    BLE.setPower(g_bleSavedPowerDbm);
+    g_blePowerBoosted = false;
+  }
+
+  String advName = name.length() ? name : String("BLE-Device");
+  std::vector<uint8_t> rawBytes;
+  if (rawHex.length() >= 2) {
+    ble_emulate_hex_to_bytes(rawHex, rawBytes);
+    if (rawBytes.size() > BLEAdvertisementData::LEGACY_MAX_PAYLOAD) {
+      rawBytes.resize(BLEAdvertisementData::LEGACY_MAX_PAYLOAD);
+    }
+  }
+
+  std::vector<uint8_t> mfgBytes;
+  if (manufacturerHex.length() >= 2) {
+    ble_emulate_hex_to_bytes(manufacturerHex, mfgBytes);
+  }
+
+  BLEAdvertisementData advData;
+  BLEAdvertisementData scanData;
+
+  if (!rawBytes.empty()) {
+    advData.addRaw(rawBytes.data(), rawBytes.size());
+    if (name.length()) {
+      scanData.setName(advName);
+    }
+  } else {
+    advData.setFlags(BLEAdvFlag::GeneralDisc | BLEAdvFlag::BrEdrNotSupported);
+    advData.setName(advName);
+    if (serviceUuid.length()) {
+      advData.addServiceUUID(BLEUUID(serviceUuid.c_str()));
+    }
+    if (mfgBytes.size() >= 2) {
+      uint16_t companyId = (uint16_t)mfgBytes[0] | ((uint16_t)mfgBytes[1] << 8);
+      const uint8_t *payload = (mfgBytes.size() > 2) ? (mfgBytes.data() + 2) : nullptr;
+      advData.setManufacturerData(companyId, payload, mfgBytes.size() - 2);
+    } else if (mfgBytes.size() == 1) {
+      uint8_t oneField[3] = { 2, 0xFF, mfgBytes[0] };
+      advData.addRaw(oneField, sizeof(oneField));
+    }
+    // Keep service UUID discoverable via scan response when adv payload is tight.
+    if (serviceUuid.length() && advData.length() >= 28) {
+      scanData.addServiceUUID(BLEUUID(serviceUuid.c_str()));
+    }
+  }
+
+  bool isBlast = (!rawBytes.empty() && (goes > 0 || durationMs > 0));
+  BLEAdvType chosenType = isBlast ? BLEAdvType::NonConnectable : BLEAdvType::ConnectableScannable;
+  adv.setType(chosenType);
+  if (isBlast) {
+    adv.setInterval(20, 40);
+  } else {
+    adv.setInterval(100, 160);
+  }
+
+  adv.setAdvertisementData(advData);
+  if (scanData.length() > 0) {
+    adv.setScanResponse(true);
+    adv.setScanResponseData(scanData);
+  } else {
+    adv.setScanResponse(false);
+  }
+
+  if (maxPower) {
+    g_bleSavedPowerDbm = BLE.getPower();
+    BLE.setPower(9);
+    g_blePowerBoosted = true;
+  }
+
+  bool macSpoofed = false;
+  String effectiveMac;
+  if (spoofMac && macStr.length()) {
+    uint8_t addr[6];
+    if (ble_emulate_parse_mac(macStr, addr)) {
+      // Static random address requires the two MSBs set (addr[5] is MSB in NimBLE LE).
+      addr[5] |= 0xC0;
+      BTAddress rndAddr(addr, BTAddress::Type::Random);
+      if (BLE.setOwnAddress(rndAddr) == BTStatus::OK &&
+          BLE.setOwnAddressType(BTAddress::Type::Random) == BTStatus::OK) {
+        macSpoofed = true;
+        g_bleMacSpoofed = true;
+        effectiveMac = ble_emulate_format_mac(addr);
+      } else {
+        Serial.println("[BLEEmulate] setOwnAddress/setOwnAddressType failed — keeping factory address");
+      }
+    } else {
+      Serial.println("[BLEEmulate] could not parse mac param");
+    }
+  }
+
+  BTStatus st = adv.start(0);
+  // When CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1 and a GATT control client is already
+  // connected, NimBLE rejects ConnectableScannable with BLE_HS_ENOMEM (rc=6).
+  // Fall back to ScannableUndirected (then NonConnectable) so emulation works
+  // live over-the-air without dropping the phone's control link.
+  if (st != BTStatus::OK && chosenType == BLEAdvType::ConnectableScannable) {
+    chosenType = BLEAdvType::ScannableUndirected;
+    adv.setType(chosenType);
+    st = adv.start(0);
+    if (st != BTStatus::OK) {
+      chosenType = BLEAdvType::NonConnectable;
+      adv.setType(chosenType);
+      st = adv.start(0);
+    }
+  }
+  if (st != BTStatus::OK) {
+    int errCode = static_cast<int>(st);
+    Serial.printf("[BLEEmulate] adv.start(0) failed (status=%d)\n", errCode);
+    if (g_bleMacSpoofed) {
+      BLE.setOwnAddressType(BTAddress::Type::Public);
+      g_bleMacSpoofed = false;
+    }
+    if (g_blePowerBoosted) {
+      BLE.setPower(g_bleSavedPowerDbm);
+      g_blePowerBoosted = false;
+    }
+    ble_emulate_restore_sharkos_adv(adv);
+    g_bleEmulating = false;
+    g_bleEmulateName = String();
+    g_bleStopAtMs = 0;
+
+    String errResp = "{\"ble_emulate\":{\"active\":false,\"error\":\"adv_start_failed\",\"status\":";
+    errResp += errCode;
+    errResp += "}}";
+    return errResp;
+  }
+
+  if (durationMs > 0) {
+    g_bleStopAtMs = millis() + durationMs;
+  } else if (goes > 0) {
+    g_bleStopAtMs = millis() + (uint32_t)goes * 250UL;
+  } else {
+    g_bleStopAtMs = 0;
+  }
+
+  g_bleEmulating = true;
+  g_bleEmulateName = advName;
+  Serial.printf("[BLEEmulate] advertising as '%s' (svc=%s, manuf=%s, raw=%uB, mac_spoofed=%s%s%s, max_pwr=%d, dur=%lu)\n",
+                advName.c_str(),
+                serviceUuid.length() ? serviceUuid.c_str() : "-",
+                manufacturerHex.length() ? manufacturerHex.c_str() : "-",
+                (unsigned)rawBytes.size(),
+                macSpoofed ? "yes " : "no",
+                macSpoofed ? "as " : "",
+                macSpoofed ? effectiveMac.c_str() : "",
+                maxPower ? 1 : 0,
+                (unsigned long)durationMs);
+
+  String resp = "{\"ble_emulate\":{\"active\":true,\"name\":\"";
+  resp += advName;
+  resp += "\",\"mac_spoofed\":";
+  resp += macSpoofed ? "true" : "false";
+  if (macSpoofed) {
+    resp += ",\"mac\":\"";
+    resp += effectiveMac;
+    resp += "\"";
+  }
+  if (maxPower) {
+    resp += ",\"max_power\":true";
+  }
+  if (durationMs > 0) {
+    resp += ",\"duration_ms\":";
+    resp += durationMs;
+  }
+  if (goes > 0) {
+    resp += ",\"goes\":";
+    resp += goes;
+  }
+  if (!rawBytes.empty()) {
+    resp += ",\"raw_len\":";
+    resp += (unsigned)rawBytes.size();
+  }
+  resp += "}}";
+  return resp;
 }
 
 String ble_emulate_stop() {
+  BLEAdvertising adv = BLE.getAdvertising();
+  if (adv) {
+    adv.stop();
+    if (g_bleMacSpoofed) {
+      if (BLE.setOwnAddressType(BTAddress::Type::Public) != BTStatus::OK) {
+        Serial.println("[BLEEmulate] could not restore public address type");
+      }
+      g_bleMacSpoofed = false;
+    }
+    if (g_blePowerBoosted) {
+      BLE.setPower(g_bleSavedPowerDbm);
+      g_blePowerBoosted = false;
+    }
+    ble_emulate_restore_sharkos_adv(adv);
+    Serial.println("[BLEEmulate] stopped — restored SharkOS advertisement");
+  }
+
   g_bleEmulating = false;
   g_bleEmulateName = String();
+  g_bleStopAtMs = 0;
   return String("{\"ble_emulate\":{\"active\":false,\"restored\":true}}");
 }
 
 void ble_emulate_tick() {
-  // no-op until the v4 advertising blaster is re-ported
+  if (g_bleEmulating && g_bleStopAtMs != 0 && (int32_t)(millis() - g_bleStopAtMs) >= 0) {
+    ble_emulate_stop();
+  }
 }
 
 #line 1 "C:\\Users\\legoc\\Desktop\\Code_Projects\\SharkOS\\main\\ble-scanner.ino"
@@ -1334,6 +1614,7 @@ bool radioOk_cc1101_2 = false;
 bool radioOk_lora     = false;
 bool radioOk_nfc      = false;
 bool radioOk_nrf24    = false;
+bool radioOk_nrf24_2  = false;
 bool radioOk_ir       = false;
 
 void checksysdevices() {
@@ -1436,25 +1717,172 @@ String getRadioStatusJson() {
   return result;
 }
 
-// Minimal stubs for optional/disabled modules so the core firmware can
-// link even when the full implementations live under `disabled_modules/`.
-// These are lightweight fallbacks that simply report their feature is
-// unavailable.
+// Restored from disabled_modules/i2c-scanner.ino
+const char* identifyDevice(uint8_t address) {
+  switch (address) {
+    case 0x0C: return "FXOS8700";
+    case 0x0D: return "FXAS21002";
+    case 0x13: return "VCNL4020";
+    case 0x1D: return "ADXL345";
+    case 0x1E: return "HMC5883L";
+    case 0x20: case 0x21: case 0x22: return "PCF8574 I/O Expander";
+    case 0x23: return "PCF8574 or BH1750";
+    case 0x24: return "PN532 NFC or PCF8574";
+    case 0x25: case 0x26: case 0x27: return "PCF8574 I/O Expander";
+    case 0x29: return "APDS9960 / VL53L0X / TCS34725";
+    case 0x2A: return "MMA8452Q";
+    case 0x30: return "VL6180X ToF Sensor";
+    case 0x33: return "MLX90640 IR Array";
+    case 0x38: return "MCP23017 / FT6236";
+    case 0x39: return "TSL2561 Light Sensor";
+    case 0x3B: return "Grove OLED Display";
+    case 0x3C: return "SSD1306 OLED Display";
+    case 0x3D: return "SH1106 OLED Display";
+    case 0x3E: return "PN532 NFC Reader (Alt Addr)";
+    case 0x40: return "Si7021 / HTU21D / PCA9685";
+    case 0x44: case 0x45: return "SHT3x Temp & Humidity";
+    case 0x48: return "ADS1115 / TMP102";
+    case 0x49: return "ADS1015 / TMP112 / TSL2591";
+    case 0x50: return "24C32 EEPROM";
+    case 0x51: return "24C64 EEPROM";
+    case 0x52: return "24C128 / ADS1115 / VCNL4010 / PN532";
+    case 0x53: return "24C256 EEPROM";
+    case 0x54: case 0x55: case 0x56: case 0x57: return "AT24Cxx EEPROM";
+    case 0x58: return "CCS811 Air Quality";
+    case 0x5A: return "MLX90614 / MPR121 Touch";
+    case 0x5B: return "SGP30 Gas Sensor";
+    case 0x60: return "MCP4725 DAC";
+    case 0x61: return "SCD30 CO2 / MCP4726 DAC";
+    case 0x66: return "INA226 Power Monitor";
+    case 0x68: return "DS1307/DS3231/MPU6050";
+    case 0x69: return "MPU9250 / MPU6500";
+    case 0x6A: return "LSM6DS3 IMU";
+    case 0x6B: return "MPU6000 IMU";
+    case 0x6D: return "LPS22HB Pressure Sensor";
+    case 0x70: case 0x71: case 0x72: case 0x73:
+    case 0x74: case 0x75: return "TCA9548A I2C Switch";
+    case 0x76: return "BME280 / BMP280";
+    case 0x77: return "BMP180 / BMP085 / BME280";
+    default: return "Unknown Device";
+  }
+}
 
 void i2cScan() {
-  Wire.begin(41, 42); // Safe external header pins (avoids default GPIO 8/9 LoRa BUSY & CC1101 #2 GDO2 conflict)
+  Wire.begin(41, 42); // External header pins (avoids GPIO 8/9 LoRa BUSY & CC1101 #2 GDO2)
   JsonDocument doc;
   JsonObject obj = doc["i2c_scan"].to<JsonObject>();
   JsonArray devs = obj["devices"].to<JsonArray>();
+  JsonArray names = obj["names"].to<JsonArray>();
   for (uint8_t addr = 1; addr < 127; addr++) {
     Wire.beginTransmission(addr);
     if (Wire.endTransmission() == 0) {
       char hex[8];
       snprintf(hex, sizeof(hex), "0x%02X", addr);
       devs.add(hex);
+      names.add(identifyDevice(addr));
     }
   }
+  Wire.end();
+  pinMode(CSN2_PIN, OUTPUT);
+  digitalWrite(CSN2_PIN, HIGH); // restore optional nRF24 #2 CS high after shared pin scan
   obj["count"] = devs.size();
+  String out;
+  serializeJson(doc, out);
+  notifyStatus(out.c_str());
+}
+
+// Restored from disabled_modules/data-usage.ino
+void datausage() {
+  size_t freeHeap = heap_caps_get_free_size(MALLOC_CAP_DEFAULT);
+  size_t totalHeap = heap_caps_get_total_size(MALLOC_CAP_DEFAULT);
+  int ramPct = totalHeap ? (int)(100 - ((freeHeap * 100) / totalHeap)) : 0;
+  uint32_t flashSize = ESP.getFlashChipSize();
+  uint32_t flashUsed = ESP.getSketchSize();
+  int flashPct = flashSize ? (int)((flashUsed * 100) / flashSize) : 0;
+  esp_chip_info_t ci;
+  esp_chip_info(&ci);
+  JsonDocument doc;
+  JsonObject u = doc["data_usage"].to<JsonObject>();
+  u["ram_free"] = (unsigned long)freeHeap;
+  u["ram_total"] = (unsigned long)totalHeap;
+  u["ram_pct"] = ramPct;
+  u["flash_used"] = flashUsed;
+  u["flash_total"] = flashSize;
+  u["flash_pct"] = flashPct;
+  u["temp_c"] = temperatureRead();
+  u["cores"] = ci.cores;
+  u["rev"] = ci.revision;
+  String out;
+  serializeJson(doc, out);
+  notifyStatus(out.c_str());
+}
+
+// Restored from disabled_modules/INFRARED-READ-SAVED.ino (uses v4 IrSender + FFat)
+void replayRaw(const String& data) {
+  const int maxLen = 200;
+  uint16_t raw[maxLen];
+  int index = 0;
+  char buf[data.length() + 1];
+  data.toCharArray(buf, sizeof(buf));
+  char* tok = strtok(buf, ",");
+  while (tok != nullptr && index < maxLen) {
+    raw[index++] = (uint16_t)atoi(tok);
+    tok = strtok(nullptr, ",");
+  }
+  if (index > 0) IrSender.sendRaw(raw, index, 38);
+}
+
+void irSavedList() {
+  JsonDocument doc;
+  JsonArray files = doc["ir_saved"].to<JsonArray>();
+  if (ensureStorageMounted()) {
+    File dir = FFat.open("/");
+    if (dir) {
+      File entry;
+      while ((entry = dir.openNextFile())) {
+        if (!entry.isDirectory()) {
+          String name = String(entry.name());
+          if (name.endsWith(".ir") && files.size() < 20) files.add(name);
+        }
+        entry.close();
+      }
+      dir.close();
+    }
+  }
+  String out;
+  serializeJson(doc, out);
+  notifyStatus(out.c_str());
+}
+
+// Restored from disabled_modules/oscilloscope.ino (computes real zero-crossing freq)
+void oscilloscopeReadStats() {
+  const int N = 60;
+  int vals[N];
+  int mn = 4095, mx = 0;
+  long sum = 0;
+  unsigned long t0 = micros();
+  for (int i = 0; i < N; i++) {
+    int v = analogRead(ANALOG_PIN);
+    vals[i] = v;
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+    sum += v;
+    delayMicroseconds(100);
+  }
+  unsigned long dtUs = micros() - t0;
+  int mid = (mn + mx) / 2;
+  int crossings = 0;
+  for (int i = 1; i < N; i++) {
+    if ((vals[i - 1] < mid && vals[i] >= mid) || (vals[i - 1] >= mid && vals[i] < mid)) crossings++;
+  }
+  float freqHz = (dtUs > 0 && crossings >= 2) ? ((crossings / 2.0f) * 1000000.0f / dtUs) : 0.0f;
+  JsonDocument doc;
+  JsonObject o = doc["oscilloscope"].to<JsonObject>();
+  o["min"] = mn;
+  o["max"] = mx;
+  o["vpp"] = (mx - mn) * 3.3f / 4095.0f;
+  o["avg"] = (sum / (float)N) * 3.3f / 4095.0f;
+  o["freq_hz"] = freqHz;
   String out;
   serializeJson(doc, out);
   notifyStatus(out.c_str());
@@ -2761,12 +3189,14 @@ static void start_scan_for_key(const String &key, const JsonObject *params = nul
   }
 
   if (key == CMD_SENSOR_STREAM_START) {
-    // placeholder sensor stream: send small sample periodically
+    // Stream real onboard ESP32-S3 telemetry (no fake/random values).
     start_active_scan_internal(SCAN_SENSOR_STREAM, [](){
       JsonDocument doc;
-      doc["sensor"]["accel.x"] = random(-10, 10);
-      doc["sensor"]["accel.y"] = random(-10, 10);
-      doc["sensor"]["accel.z"] = random(-10, 10);
+      doc["sensor"]["temp_c"] = temperatureRead();
+      doc["sensor"]["adc_raw"] = analogRead(ANALOG_PIN);
+      doc["sensor"]["heap"] = ESP.getFreeHeap();
+      doc["sensor"]["uptime_ms"] = millis();
+      doc["sensor"]["imu"] = "not_present";
       String s; serializeJson(doc, s);
       notifyStatus(s.c_str());
     }, 200, "sensor_stream");
@@ -3414,10 +3844,11 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
     return;
   }
   if (key == CMD_SUBGHZ_PACKET_SEND) {
-    stop_active_scan_internal();
-    scanningRadio = false;
-    disruptorActive = String("none");
-
+    if (sdr_get_phase() != SDR_PHASE_IDLE) {
+      String msg = String("{\"ok\":false,\"err\":\"radio_unavailable\",\"radio\":\"subghz\",\"reason\":\"busy:") + sdr_get_phase_name() + "\"}";
+      bluetooth_send_response_internal(msg);
+      return;
+    }
     float txFreq = 433.0f;
     String txMod = "OOK";
     String txDataHex = "";
@@ -3432,8 +3863,29 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
       if (params->containsKey("data"))
         txDataHex = (*params)["data"].as<String>();
     }
+    if (!std::isfinite(txFreq) || txFreq < 300.0f || txFreq > 928.0f) {
+      bluetooth_send_response_internal("{\"ok\":false,\"err\":\"invalid_param\",\"field\":\"frequency_mhz\",\"reason\":\"must be 300-928\"}");
+      return;
+    }
+    if (txDataHex.length() < 2 || txDataHex.length() > 256) {
+      bluetooth_send_response_internal("{\"ok\":false,\"err\":\"invalid_param\",\"field\":\"data\",\"reason\":\"hex len 2-256\"}");
+      return;
+    }
+
+    stop_active_scan_internal();
+    scanningRadio = false;
+    disruptorActive = String("none");
 
     bool useLora = txMod.equalsIgnoreCase("LoRa");
+    if (!useLora) {
+      uint8_t ver = cc1101_driver_1.SpiReadStatus(0x31);
+      if (ver != 0x14 && ver != 0x04) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "{\"ok\":false,\"err\":\"radio_unavailable\",\"radio\":\"cc1101\",\"reason\":\"spi_version_0x%02X\"}", ver);
+        bluetooth_send_response_internal(String(buf));
+        return;
+      }
+    }
     int dataLen = txDataHex.length() / 2;
     uint8_t txBuf[128];
     if (dataLen > 128) dataLen = 128;
@@ -3823,11 +4275,15 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
     return;
   }
   if (key == CMD_TX_POWER_SET) {
-    String radio = params && params->containsKey("radio") ? (*params)["radio"].as<String>() : String("");
-    int val = params && params->containsKey("value") ? (*params)["value"].as<int>() : 0;
+    if (!params || !params->containsKey("radio") || !params->containsKey("value")) {
+      bluetooth_send_response_internal("{\"ok\":false,\"err\":\"invalid_param\",\"field\":\"radio/value\",\"reason\":\"required\"}");
+      return;
+    }
+    String radio = (*params)["radio"].as<String>();
+    int val = (*params)["value"].as<int>();
     String err, resp;
     if (!tx_power_set(radio, val, err, resp)) {
-      bluetooth_send_response_internal(String("{\"tx_power_error\":\"") + err + "\"}");
+      bluetooth_send_response_internal(String("{\"ok\":false,\"err\":\"invalid_param\",\"field\":\"value\",\"reason\":\"") + err + "\"}");
       return;
     }
     bluetooth_send_response_internal(resp);
@@ -4045,6 +4501,59 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
     bluetooth_send_response_internal(coaxBeaconStatusJson());
     return;
   }
+  // ── SDR TX interlock-guarded commands (@sdr-tx-command-contract) ───────
+  if (key == CMD_SDR_TX_STATUS) {
+    bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    return;
+  }
+  if (key == CMD_SDR_TX_DISARM) {
+    sdr_tx_interlock_disarm("cmd_disarm");
+    bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    return;
+  }
+  if (key == CMD_SDR_TX_STOP) {
+    sdr_tx_abort();
+    bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    return;
+  }
+  if (key == CMD_SDR_TX_ARM) {
+    String token = params ? String((const char*)((*params)["token"] | "")) : String("");
+    float allow[kSdrTxMaxAllowlist];
+    int count = 0;
+    if (params && params->containsKey("freq_allow")) {
+      JsonArray arr = (*params)["freq_allow"].as<JsonArray>();
+      for (JsonVariant v : arr) {
+        if (count >= kSdrTxMaxAllowlist) break;
+        allow[count++] = v.as<float>();
+      }
+    }
+    String err;
+    bool ok = sdr_tx_interlock_arm(token, allow, count, err);
+    if (ok) {
+      bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    } else {
+      bluetooth_send_response_internal(String("{\"sdr_tx_error\":\"") + err + "\"}");
+    }
+    return;
+  }
+  if (key == CMD_SDR_TX_TONE || key == CMD_SDR_TX_REPLAY) {
+    const char *kind = (key == CMD_SDR_TX_TONE) ? "tone" : "replay";
+    float freq = params ? ((*params)["freq"] | 0.0f) : 0.0f;
+    int power = params ? ((*params)["power"] | 0) : 0;
+    int durS = params ? ((*params)["duration_s"] | 0) : 0;
+    if (key == CMD_SDR_TX_REPLAY && (!params || !params->containsKey("capture_id"))) {
+      bluetooth_send_response_internal("{\"sdr_tx_error\":\"missing_capture_id\"}");
+      return;
+    }
+    String err;
+    bool ok = sdr_tx_window_request(kind, freq, power, durS, err);
+    if (ok) {
+      bluetooth_send_response_internal(sdr_tx_interlock_status_json());
+    } else {
+      bluetooth_send_response_internal(String("{\"sdr_tx_error\":\"") + err + "\"}");
+    }
+    return;
+  }
   if (key == CMD_DIAG_GET) {
     String diagJson = g_bootDiagJson.length() ? g_bootDiagJson : hwDiagBuildJson();
     bluetooth_send_response_internal(diagJson);
@@ -4082,12 +4591,72 @@ static void dispatch_command_key(const String &key, const JsonObject *params = n
       g["ok"] = false;
       g["err"] = "missing_mac";
     } else {
-      // TODO(v4-BLE): re-port BLE client (BLEClient/BLERemoteCharacteristic) to the
-      // arduino-esp32 4.0.0 client API. Stubbed during the IDF merge so the core GATT
-      // server transport builds first; this niche explorer command is temporarily off.
-      (void)mac;
-      g["ok"] = false;
-      g["err"] = "gatt_explore_unavailable_pending_v4_client_port";
+      BLEClient client = BLE.createClient();
+      if (!client) {
+        g["ok"] = false;
+        g["err"] = "no_ble_client";
+      } else {
+        uint8_t rawMac[6];
+        int parsed = 0;
+        int hi = -1;
+        for (size_t i = 0; i < mac.length() && parsed < 6; ++i) {
+          char c = mac.charAt(i);
+          int v = -1;
+          if (c >= '0' && c <= '9') v = c - '0';
+          else if (c >= 'a' && c <= 'f') v = 10 + (c - 'a');
+          else if (c >= 'A' && c <= 'F') v = 10 + (c - 'A');
+          else continue;
+          if (hi < 0) hi = v;
+          else { rawMac[5 - parsed++] = (uint8_t)((hi << 4) | v); hi = -1; }
+        }
+        if (parsed != 6) {
+          g["ok"] = false;
+          g["err"] = "invalid_mac";
+        } else {
+          BTAddress pubAddr(rawMac, BTAddress::Type::Public);
+          BTAddress rndAddr(rawMac, BTAddress::Type::Random);
+          BTStatus st = client.connect(pubAddr, 4000);
+          if (st != BTStatus::OK) {
+            st = client.connect(rndAddr, 4000);
+          }
+          if (st != BTStatus::OK || !client.isConnected()) {
+            g["ok"] = false;
+            g["err"] = "connect_failed";
+            g["status"] = static_cast<int>(st);
+          } else {
+            client.discoverServices();
+            auto svcs = client.getServices();
+            JsonArray svcArr = g["services"].to<JsonArray>();
+            size_t totalChars = 0;
+            for (auto &svc : svcs) {
+              if (!svc) continue;
+              JsonObject so = svcArr.add<JsonObject>();
+              so["uuid"] = svc.getUUID().toString();
+              JsonArray chArr = so["chars"].to<JsonArray>();
+              auto chars = svc.getCharacteristics();
+              for (auto &ch : chars) {
+                if (!ch) continue;
+                totalChars++;
+                String props;
+                if (ch.canRead()) props += "R";
+                if (ch.canWrite()) props += "W";
+                if (ch.canWriteNoResponse()) props += "n";
+                if (ch.canNotify()) props += "N";
+                if (ch.canIndicate()) props += "I";
+                JsonObject co = chArr.add<JsonObject>();
+                co["u"] = ch.getUUID().toString();
+                co["p"] = props;
+                if (measureJson(doc) > 410) break;
+              }
+              if (measureJson(doc) > 410) break;
+            }
+            g["ok"] = true;
+            g["svc_cnt"] = (int)svcs.size();
+            g["char_cnt"] = (int)totalChars;
+            client.disconnect();
+          }
+        }
+      }
       if (!anyConnected && g_activeTransport != XPORT_WIFI) {
         BLE.startAdvertising();
       }
@@ -5438,7 +6007,7 @@ void initTransceivers() {
   if (!cc1101Tx2) cc1101Tx2 = new CC1101_2Transceiver(&cc1101_driver_2);
   if (!loraTx) loraTx = new LoRaTransceiver(&lora);
   if (!nrf1Tx) nrf1Tx = new NRF24Transceiver(&radio1);
-  // nrf2Tx disabled (radio2 removed)
+  if (!nrf2Tx && radioOk_nrf24_2) nrf2Tx = new NRF24Transceiver(&radio2);
 }
 
 // Run poll tasks for all transceivers (called from events or main loop)
@@ -5452,7 +6021,8 @@ void runTransceiverPollTasks() {
     cc1101Tx2->poll();
   }
   if (loraTx) loraTx->poll();
-  if (nrf1Tx) nrf1Tx->poll();
+  if (nrf1Tx && radioOk_nrf24) nrf1Tx->poll();
+  if (nrf2Tx && radioOk_nrf24_2) nrf2Tx->poll();
   // NOTE: runWifiBleScanTasks() is NO LONGER called here automatically.
   // WiFi/BLE scanning is only triggered on-demand via BLE commands.
   // This prevents WiFi radio from activating on every loop and conflicting
@@ -5631,7 +6201,7 @@ Adafruit_PN532 nfc(PN532SS_PIN, &SPI);
 
 
 RF24 radio1(CE1_PIN, CSN1_PIN);
-// radio2 REMOVED — only one nRF24 module exists
+RF24 radio2(CE2_PIN, CSN2_PIN);
 
 // CC1101 module (SmartRC Driver)
 ELECHOUSE_CC1101 cc1101_driver_1;
@@ -5685,10 +6255,10 @@ void deactivateNRF1() {
   digitalWrite(CE1_PIN, LOW);
 }
 
-// void deactivateNRF2() {
-//   digitalWrite(CSN2_PIN, HIGH);
-//   digitalWrite(CE2_PIN, LOW);
-// }
+void deactivateNRF2() {
+  digitalWrite(CSN2_PIN, HIGH);
+  digitalWrite(CE2_PIN, LOW);
+}
 
 void deactivateCC1101() {
   digitalWrite(CC1101_1_CS, HIGH);
@@ -5732,8 +6302,11 @@ void deviceSetup() {
   // Set pin modes for peripherals (SD is intentionally left uninitialized)
   // pinMode(SD_CS, OUTPUT);
   pinMode(CSN1_PIN, OUTPUT);
-  // second nRF24 module disabled, no CSN2/CE2 pins
   pinMode(CE1_PIN, OUTPUT);
+  pinMode(CSN2_PIN, OUTPUT);
+  pinMode(CE2_PIN, OUTPUT);
+  digitalWrite(CSN2_PIN, HIGH);  // deassert optional 2nd nRF24 CS at boot
+  digitalWrite(CE2_PIN, LOW);
   pinMode(CC1101_1_CS, OUTPUT);
   pinMode(LORA_NSS, OUTPUT);
   pinMode(PN532SS_PIN, OUTPUT);
@@ -5923,7 +6496,7 @@ void deviceSetup() {
 
   deactivateSD();
   deactivateNRF1();
-  //deactivateNRF2(); // nRF2 disabled
+  deactivateNRF2();
   deactivateCC1101();
   deactivateLoRa();
 
@@ -6509,11 +7082,14 @@ bool hwDiagTestWifi() {
     }
   }
   WiFi.scanDelete();
+  bool apExpected = (WiFi.getMode() == WIFI_MODE_AP || WiFi.getMode() == WIFI_MODE_APSTA);
   bool apAlive = (WiFi.softAPIP() != IPAddress(0, 0, 0, 0));
-  Serial.printf("[HWDiag][WiFi] Found %d Wi-Fi network(s) | SoftAP alive=%s (%s)\n",
-                count, apAlive ? "YES" : "NO", WiFi.softAPIP().toString().c_str());
+  Serial.printf("[HWDiag][WiFi] Found %d Wi-Fi network(s) | SoftAP %s (%s)\n",
+                count,
+                !apExpected ? "OFF(BLE-locked)" : (apAlive ? "alive=YES" : "alive=NO"),
+                WiFi.softAPIP().toString().c_str());
 
-  g_hwDiag.wifi_scan_ok = (count > 0) && apAlive;
+  g_hwDiag.wifi_scan_ok = (count > 0) && (!apExpected || apAlive);
   g_hwDiag.wifi_count   = count;
   return g_hwDiag.wifi_scan_ok;
 }
@@ -6786,6 +7362,7 @@ bool hwDiagTestNrf24() {
 
   digitalWrite(CC1101_1_CS, HIGH);
   digitalWrite(PN532SS_PIN, HIGH);
+  deactivateNRF2();
   delay(2);
 
   bool present = radio1.begin() && radio1.isChipConnected();
@@ -6800,11 +7377,25 @@ bool hwDiagTestNrf24() {
     }
     radio1.stopListening();
     radio1.powerDown();
-    Serial.printf("[HWDiag][nRF24] Connected — RPD sweep active channels: %d/126\n", busyCh);
+    Serial.printf("[HWDiag][nRF24] #1 Connected — RPD sweep active channels: %d/126\n", busyCh);
   } else {
-    Serial.println("[HWDiag][nRF24] Not connected (optional)");
+    Serial.println("[HWDiag][nRF24] #1 Not connected (optional)");
   }
   deactivateNRF1();
+
+  bool present2 = radio2.begin() && radio2.isChipConnected();
+  if (present2) {
+    radio2.powerDown();
+    Serial.println("[HWDiag][nRF24] #2 Connected (CE=40 CSN=41)");
+    if (!nrf2Tx) nrf2Tx = new NRF24Transceiver(&radio2);
+  } else {
+    Serial.println("[HWDiag][nRF24] #2 Not connected (optional, CE=40 CSN=41)");
+  }
+  deactivateNRF2();
+  radioOk_nrf24_2 = present2;
+
+  byte cc1Ver = cc1101_driver_1.SpiReadStatus(0x31);
+  Serial.printf("[HWDiag][nRF24] Post-probe CC1101 #1 VER=0x%02X (%s)\n", cc1Ver, cc1Ver == 0x14 ? "OK" : "FAIL");
 
   radioOk_nrf24 = present;
   g_hwDiag.nrf24_present = present;
@@ -8356,30 +8947,29 @@ void handlesubghzmenu() {
         cc1101Read();
         break;
       case 1:
-        cc1101Read(); // READ RAW (placeholder)
+        cc1101Read();
         break;
       case 2:
-        notifyStatus("frequency.analyzer:not_implemented");
+        subghzAutolockStep(-70);
         break;
       case 3:
         cc1101Jam();
         break;
       case 4:
-        notifyStatus("subghz.saved:not_implemented");
+        events_enqueue_command(String("{\"command\":\"files.list\"}"));
         break;
       case 5:
-       // CC1101 READ
-       break;
+        cc1101Read();
+        break;
       case 6:
-       // CC1101 JAM
-       break;
+        cc1101Jam();
+        break;
       case 7:
-       // LORA READ
-       break;
+        loraRead();
+        break;
       case 8:
-       // LORA JAM
-       break;
-      
+        loraJam();
+        break;
     }
     lastInputTime = millis(); 
   }
@@ -9248,33 +9838,25 @@ void loraSnifferRead() {
 
 
 void irSend(const String &payload) {
-  // IR send placeholder - use existing IR transmit functions if present
-  Serial.print("IR send requested (payload): "); Serial.println(payload);
+  uint16_t addr = 0x04;
+  uint8_t cmd = 0x08;
+  int comma = payload.indexOf(',');
+  if (comma > 0) {
+    addr = (uint16_t)strtoul(payload.substring(0, comma).c_str(), nullptr, 0);
+    cmd  = (uint8_t)strtoul(payload.substring(comma + 1).c_str(), nullptr, 0);
+  } else if (payload.length() > 0) {
+    cmd = (uint8_t)strtoul(payload.c_str(), nullptr, 0);
+  }
+  IrSender.sendNEC(addr, cmd, 0);
+  Serial.printf("[IR] NEC TX addr=0x%04X cmd=0x%02X (payload=%s)\n", addr, cmd, payload.c_str());
   notifyStatus("ir:send:ok");
 }
 
 void handleOngoingTasks() {
   static unsigned long lastScanTime = 0;
 
-  if (scanningRadio && millis() - lastScanTime > 2000) { // Send data every 2 seconds
+  if (scanningRadio && millis() - lastScanTime > 2000) {
     lastScanTime = millis();
-    // Simulate scan results
-    // DynamicJsonDocument doc(512);
-    // doc["Response"]["RadioScanResults"][0]["frequency"] = scanFrequency;
-    // doc["Response"]["RadioScanResults"][0]["rssi"] = random(-100, -50);
-    // doc["Response"]["RadioScanResults"][0]["modulation"] = scanModulation;
-    // // Add more simulated results
-    // doc["Response"]["RadioScanResults"][1]["frequency"] = scanFrequency + 0.1;
-    // doc["Response"]["RadioScanResults"][1]["rssi"] = random(-100, -50);
-    // doc["Response"]["RadioScanResults"][1]["modulation"] = scanModulation;
-
-    // String json;
-    // serializeJson(doc, json);
-    // if (pStatusChar) {
-    //   pStatusChar.setValue(json);
-    //   pStatusChar.notify();
-    // }
-    // Serial.println("Sent scan results: " + json);
   }
 
   if (readingNfc) {
@@ -9282,15 +9864,35 @@ void handleOngoingTasks() {
     uint8_t uidLength;
     if (nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLength)) {
       JsonDocument doc;
-      doc["Response"]["NfcData"]["uid"] = ""; // Convert uid to string
       String uidStr = "";
       for (uint8_t i = 0; i < uidLength; i++) {
         if (uid[i] < 0x10) uidStr += "0";
         uidStr += String(uid[i], HEX);
       }
+      String dataHex = "";
+      const char *tagType = (uidLength == 7) ? "NTAG" : "MIFARE";
+      if (uidLength == 7) {
+        uint8_t page[4] = {0};
+        if (nfc.ntag2xx_ReadPage(4, page)) {
+          for (int i = 0; i < 4; i++) {
+            char b[3]; snprintf(b, sizeof(b), "%02X", page[i]);
+            dataHex += b;
+          }
+        }
+      } else if (uidLength == 4) {
+        uint8_t keyA[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        uint8_t block[16] = {0};
+        if (nfc.mifareclassic_AuthenticateBlock(uid, uidLength, 4, 0, keyA) &&
+            nfc.mifareclassic_ReadDataBlock(4, block)) {
+          for (int i = 0; i < 16; i++) {
+            char b[3]; snprintf(b, sizeof(b), "%02X", block[i]);
+            dataHex += b;
+          }
+        }
+      }
       doc["Response"]["NfcData"]["uid"] = uidStr;
-      doc["Response"]["NfcData"]["data"] = ""; // Placeholder
-      doc["Response"]["NfcData"]["tag_type"] = "MIFARE";
+      doc["Response"]["NfcData"]["data"] = dataHex;
+      doc["Response"]["NfcData"]["tag_type"] = tagType;
 
       String json;
       serializeJson(doc, json);
@@ -9611,27 +10213,17 @@ void wifiCtrlSetup() {
                 SHARK_AP_SSID, SHARK_CTRL_PORT);
 }
 
-// ── Lock exclusivity to one transport, tearing the other down ─────────────
-// which = XPORT_BLE  → BLE won: shut the WiFi AP + server.
-// which = XPORT_WIFI → WiFi won: stop BLE advertising so no new BLE clients.
+// ── Record active transport without locking out the peer channel ─────────
+// Both BLE GATT and Wi-Fi SoftAP TCP (port 5555) stay enabled simultaneously.
 void sharkLockTransport(int which) {
-  if (g_activeTransport != XPORT_NONE) return; // already locked
-  g_activeTransport = which;
-
+  if (g_activeTransport == XPORT_NONE) {
+    g_activeTransport = which;
+  }
   if (which == XPORT_BLE) {
-    Serial.println("[WiFiCtrl] BLE paired first — disabling WiFi control until reboot");
-    wifiCtrlStopServer();
-    WiFi.softAPdisconnect(true);
-    ctrlLockedOut = true;
+    Serial.println("[WiFiCtrl] BLE paired — keeping Wi-Fi SoftAP control alive");
   } else if (which == XPORT_WIFI) {
-    Serial.println("[WiFiCtrl] WiFi client paired first — disabling BLE until reboot");
-    pairingMode = false; // stop the pairing-mode blink; we're "connected"
-    BLEAdvertising adv = BLE.getAdvertising();
-    adv.stop();
-    // Drop any half-open BLE link that has not yet paired.
-    if (pServer && anyConnected) {
-      for (auto &ci : pServer.getConnections()) pServer.disconnect(ci.getHandle());
-    }
+    Serial.println("[WiFiCtrl] WiFi client connected — keeping BLE control alive");
+    pairingMode = false;
   }
 }
 
@@ -9668,20 +10260,13 @@ void wifiCtrlLoop() {
     }
     WiFiClient incoming = ctrlServer.available();
     if (incoming) {
-      if (g_activeTransport == XPORT_BLE) {
-        // BLE already owns the device — refuse.
-        incoming.stop();
-      } else {
-        ctrlClient = incoming;
-        ctrlClient.setNoDelay(true);
-        ctrlLineBuf = "";
-        g_wifiClientConnected = true;
-        // A WiFi client connecting to the hidden AP + control port counts as
-        // the WiFi "pair" — lock out BLE now.
-        sharkLockTransport(XPORT_WIFI);
-        Serial.println("[WiFiCtrl] control client connected");
-        ctrlClient.print("sharkos:wifi:ready\n");
-      }
+      ctrlClient = incoming;
+      ctrlClient.setNoDelay(true);
+      ctrlLineBuf = "";
+      g_wifiClientConnected = true;
+      sharkLockTransport(XPORT_WIFI);
+      Serial.println("[WiFiCtrl] control client connected");
+      ctrlClient.print("sharkos:wifi:ready\n");
     }
     return;
   }

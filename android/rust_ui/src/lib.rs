@@ -146,6 +146,11 @@ fn run_algorithm(name: &str, params: Option<String>) -> Result<String, String> {
             algorithms::repetition_detector(&[], &chunks)
                 .map(|idxs| format!("Repeated 4B block indices: {:?}", idxs))
         }
+        "algo-multi-sweep" => {
+            let chunks: Vec<Vec<u8>> = bytes.chunks(4).map(|c| c.to_vec()).collect();
+            algorithms::multi_sweep_reassembly(chunks)
+                .map(|out| format!("Reassembled ({}B): {}", out.len(), to_hex_string(&out)))
+        }
         "algo-aes128" => {
             let mut key = [0u8; 16];
             let kb = if key_str.len() == 32 { parse_hex_bytes(key_str) } else { key_str.as_bytes().to_vec() };
@@ -583,15 +588,8 @@ fn cell_scan_start(window: tauri::Window) -> Result<String, String> {
 
     #[cfg(not(target_os = "android"))]
     {
-        let window_clone = window.clone();
-        let res = serde_json::json!({
-            "ok": true,
-            "operator": "Simulated",
-            "count": 1,
-            "cells": [{ "type": "LTE", "mcc": 310, "mnc": 260, "cid": 1000, "signal_dbm": -65, "registered": true }]
-        });
-        let _ = window_clone.emit("cell-scan-status", &"ok");
-        Ok(res.to_string())
+        let _ = window.emit("cell-scan-status", &"unavailable");
+        Err("cell_scan_requires_android_telephony".to_string())
     }
 }
 
@@ -601,6 +599,41 @@ fn request_permissions() -> Result<bool, String> {
     let (vm, activity) = get_jni_and_activity().map_err(|e| format!("JNI init: {:?}", e))?;
     let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {:?}", e))?;
     bt::request_bt_permissions(&mut env, &activity).map_err(|e| format!("perm req: {:?}", e))
+}
+
+#[tauri::command]
+fn resolve_mac_vendor(mac: String) -> Option<serde_json::Value> {
+    use std::str::FromStr;
+    let parsed = macaddr_ouidb::MacAddress::from_str(mac.trim()).ok()?;
+    let db = macaddr_ouidb::oui_db();
+    let entry = db.lookup_mac(parsed)?;
+    Some(serde_json::json!({
+        "vendor": entry.name(),
+        "region": entry.country_or_region_code(),
+        "prefix": entry.prefix_hex(),
+        "universal": parsed.is_universal(),
+    }))
+}
+
+#[tauri::command]
+fn resolve_mac_vendors_batch(macs: Vec<String>) -> std::collections::HashMap<String, String> {
+    use std::str::FromStr;
+    let db = macaddr_ouidb::oui_db();
+    let mut out = std::collections::HashMap::new();
+    for raw in macs {
+        let key = raw.trim().to_uppercase();
+        if key.is_empty() {
+            continue;
+        }
+        if let Ok(parsed) = macaddr_ouidb::MacAddress::from_str(&key) {
+            if parsed.is_universal() {
+                if let Some(entry) = db.lookup_mac(parsed) {
+                    out.insert(key, entry.name().to_string());
+                }
+            }
+        }
+    }
+    out
 }
 
 #[tauri::command]
@@ -746,6 +779,8 @@ pub fn run() {
             start_sensor_listener,
             stop_sensor_listener,
             cell_scan_start,
+            resolve_mac_vendor,
+            resolve_mac_vendors_batch,
             trigger_bluetooth_connection_screen,
             request_permissions,
             run_action,

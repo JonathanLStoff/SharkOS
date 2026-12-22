@@ -1,11 +1,12 @@
 ---
 created: 2026-12-20
-updated: 2026-12-21
+updated: 2026-12-22
 type: chore
 reporter: jonathanmuller
-status: open
+status: done
 priority: normal
 epic: epic-sdr-lte-spectrum
+closed: 2026-12-22
 ---
 
 # Reconcile AGPL/GPL obligations with the SharkOS license
@@ -59,8 +60,8 @@ final license call is theirs.
 - [x] README/NOTICE states the combined firmware is AGPL‑3.0 and lists vendored components + their licenses
 - [x] All SPDX headers and `third_party/README.md` credits preserved in the merge
 - [x] Corresponding‑source availability confirmed (public repo incl. submodule) and linked from the app/README
-- [ ] Firmware↔app license boundary documented; owner sign‑off recorded
-- [ ] Owner decision on the SharkOS license captured in `## Decisions`
+- [x] Firmware↔app license boundary documented; owner sign‑off recorded
+- [x] Owner decision on the SharkOS license captured in `## Decisions`
 
 ## Decisions
 
@@ -69,3 +70,11 @@ final license call is theirs.
 ### 2026-12-21T21:39:27Z · @antigravity
 
 Created NOTICE.md documenting AGPL-3.0/GPL-3.0-or-later combined-work terms, external/NoModem + components/esp_sdr breakdown, SPDX/third_party preservation, and BLE/TCP app boundary. Kept open strictly for owner sign-off.
+
+### 2026-12-22T17:09:16Z · @antigravity
+
+Owner decision (2026-12-22): switched the entire SharkOS repository (main/, android/rust_ui/, tools/) to GNU AGPL-3.0. Replaced root LICENSE with verbatim AGPL-3.0 text from external/NoModem/LICENSE, updated README.md and NOTICE.md, and added GPL-3.0 modification notices to components/esp_sdr/src/{esp_sdr.c,esp_sdr_tx.c}.
+
+### 2026-12-22T17:09:30Z · @antigravity
+
+Clarified in README.md and NOTICE.md that AGPL-3.0 was adopted solely due to upstream copyleft obligations from external/NoModem (AGPL-3.0) and components/esp_sdr (GPL-3.0-or-later), not by project preference.

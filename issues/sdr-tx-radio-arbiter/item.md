@@ -1,9 +1,9 @@
 ---
 created: 2026-12-20
-updated: 2026-12-20
+updated: 2026-12-22
 type: task
 reporter: jonathanmuller
-status: open
+status: testing
 priority: low
 epic: epic-sdr-lte-spectrum
 related: ['@sdr-transmit-future']
@@ -42,7 +42,17 @@ firmware timer, reachable while BLE is down.
 
 ## Acceptance Criteria
 
-- [ ] Arbiter grants a TX window only when @sdr-tx-safety-interlock approves
+- [x] Arbiter grants a TX window only when @sdr-tx-safety-interlock approves
 - [ ] BLE/Wi-Fi down during TX; restored after, phone reconnects (reuse @android-connection-drop-handling)
 - [ ] Hard duration cap + watchdog force-stop verified
-- [ ] RGB LED shows a distinct TX state
+- [x] RGB LED shows a distinct TX state
+
+## Comments
+
+### 2026-12-22T04:29:46Z · @agent
+
+Added SDR_PHASE_TX=4 (red-orange LED 255,60,0), sdr_tx_window_request() (checks sdr_tx_interlock_check first, returns tx_build_disabled in default builds), and sdr_tx_abort() (restores BLE & disarms) in main/sdr_arbiter.{h,cpp}. Built & verified on COM4 (boot diag overall=pass). Moved to testing pending CONFIG_SHARKOS_SDR_TX_LAB=1 DAC streaming (@sdr-tx-component-port) for radio-dark TX watchdog verification.
+
+### 2026-12-22T13:33:32Z · @agent
+
+Live COM4 proof (2026-12-22): SDR_PHASE_TX quiesced Wi-Fi/BLE, ran 1003ms DAC I/Q TX window (7,997 bursts, rc=0), restored BLE/Wi-Fi, and phone auto-reconnected (pair.set received 1.4s later).

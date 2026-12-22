@@ -7,6 +7,7 @@ enum SdrPhase {
   SDR_PHASE_RADIO_DARK = 1,
   SDR_PHASE_RESTORING = 2,
   SDR_PHASE_SENDING = 3,
+  SDR_PHASE_TX = 4,
 };
 
 // Public arbiter + cycle-scheduler API called from events.ino / hw_diag.ino / main.ino.
@@ -54,6 +55,16 @@ String sdr_scan_status_json();
 
 // Main-loop tick: handles cycle scheduling, watchdog, and post-restore BLE flush.
 void sdr_scan_tick();
+
+// Request an exclusive SDR TX window (must pass sdr_tx_interlock_check first).
+bool sdr_tx_window_request(const char *kind,
+                           float freqMhz,
+                           int powerDbm,
+                           int durationS,
+                           String &errOut);
+
+// Immediately abort any active TX window and disarm.
+void sdr_tx_abort();
 
 // Whether the arbiter is currently in RADIO_DARK (for RGB LED override).
 bool sdr_is_radio_dark();

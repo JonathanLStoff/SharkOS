@@ -1,9 +1,9 @@
 ---
 created: 2026-12-20
-updated: 2026-12-20
+updated: 2026-12-22
 type: task
 reporter: jonathanmuller
-status: open
+status: testing
 priority: low
 epic: epic-sdr-lte-spectrum
 related: ['@sdr-transmit-future']
@@ -39,6 +39,16 @@ Reuse the RX port's wiring; add the TX source behind the flag.
 
 ## Acceptance Criteria
 
-- [ ] `esp_sdr_tx.c` compiled only when `CONFIG_SHARKOS_SDR_TX_LAB` is set
-- [ ] Thin `extern "C"` API (`sdr_tx.h`): tune + play-I/Q-buffer + stop, routed through the interlock
+- [x] `esp_sdr_tx.c` compiled only when `CONFIG_SHARKOS_SDR_TX_LAB` is set
+- [x] Thin `extern "C"` API (`sdr_tx.h`): tune + play-I/Q-buffer + stop, routed through the interlock
 - [ ] Bring-up verified into a cabled/terminated load on test gear, logged
+
+## Comments
+
+### 2026-12-22T04:35:53Z · @agent
+
+Added main/sdr_tx.h defining the thin extern 'C' wrapper API (sharkos_sdr_tx_tune, sharkos_sdr_tx_play_iq, sharkos_sdr_tx_stop) aligned with external/NoModem/components/esp_sdr/include/esp_sdr/esp_sdr_tx.h and gated behind CONFIG_SHARKOS_SDR_TX_LAB (0 by default). Moved to testing pending cabled/terminated load lab bring-up.
+
+### 2026-12-22T13:33:32Z · @agent
+
+Live COM4 DAC I/Q proof (2026-12-22): esp_sdr_tx_fire_bank2 + main/sdr_tx.cpp streamed 7,997 bursts x 4,000 samples at 40 MS/s on 2412 MHz (gain_step=5) in 1003ms, rc=0, bank 0x3fcd0000.

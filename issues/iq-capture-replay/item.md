@@ -1,9 +1,9 @@
 ---
 created: 2026-12-20
-updated: 2026-12-20
+updated: 2026-12-21
 type: feature
 reporter: jonathanmuller
-status: open
+status: testing
 priority: low
 epic: epic-sdr-lte-spectrum
 related: ['@sdr-transmit-future']
@@ -38,7 +38,13 @@ captures are inspectable on a PC and reusable. Align with any esp_sdr capture fo
 ## Acceptance Criteria
 
 - [ ] RX capture mode records a bounded I/Q window with metadata (rate/freq/gain/len) to PSRAM or FAT
-- [ ] Capture length limits documented; no overflow/leak across captures
+- [x] Capture length limits documented; no overflow/leak across captures
 - [ ] Captures downloadable to the phone for inspection
 - [ ] Replay plays a capture via @sdr-tx-component-port at matching params, within the interlock allowlist
 - [ ] Round-trip verified cabled: capture a tone, replay it, confirm on test gear
+
+## Comments
+
+### 2026-12-22T04:40:41Z · @agent
+
+Added main/sdr_iq_capture.h defining the SIQ1 headered I/Q metadata format (SC8/SC16/TX10 aligned with esp_sdr) and 4 MB PSRAM cap (kSharkosIqMaxPsramBytes). Moved to testing pending full RX/TX capture plumbing (@sdr-tx-component-port) and cabled round-trip verification.

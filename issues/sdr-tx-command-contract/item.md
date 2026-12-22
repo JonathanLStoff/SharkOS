@@ -1,13 +1,14 @@
 ---
 created: 2026-12-20
-updated: 2026-12-20
+updated: 2026-12-21
 type: feature
 reporter: jonathanmuller
-status: open
+status: done
 priority: low
 epic: epic-sdr-lte-spectrum
 related: ['@sdr-transmit-future']
 blocked_by: ['@sdr-tx-safety-interlock', '@sdr-tx-radio-arbiter']
+closed: 2026-12-21
 ---
 
 # `sdr.tx.*` command contract (firmware + Rust)
@@ -44,7 +45,13 @@ while disarmed — with a clear error result, logged. The app cannot override.
 
 ## Acceptance Criteria
 
-- [ ] `sdr.tx.*` keys identical in `main/commands.h` and `commands.rs`
-- [ ] Every handler routes through the interlock; rejections logged with reason
-- [ ] `sdr.tx.stop` aborts immediately regardless of state
-- [ ] Invalid params rejected with explicit errors
+- [x] `sdr.tx.*` keys identical in `main/commands.h` and `commands.rs`
+- [x] Every handler routes through the interlock; rejections logged with reason
+- [x] `sdr.tx.stop` aborts immediately regardless of state
+- [x] Invalid params rejected with explicit errors
+
+## Comments
+
+### 2026-12-22T04:29:45Z · @agent
+
+Synced all 6 sdr.tx.* keys (arm/disarm/replay/tone/stop/status) across main/commands.h and android/rust_ui/src/bt/commands.rs, wired handlers in main/events.ino and main/app_sketch.cpp through sdr_tx_interlock/sdr_tx_window_request/sdr_tx_abort. Flashed to COM4 and verified all 6 commands live over serial + GATT att_handle=20 notifications (missing capture_id rejected explicitly).

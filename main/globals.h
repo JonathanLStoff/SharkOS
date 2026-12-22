@@ -150,6 +150,14 @@ struct rf_signal {
 #define CE1_PIN    9
 #define CSN1_PIN   10 // shared with PN532SS on FSPICS0
 #define PN532SS_PIN   10 // Hardware FSPICS0 [3]
+// Optional 2nd nRF24 module on FSPI (shares SCK=12, MISO=13, MOSI=11)
+// GPIOs 40/41 are free non-strapping, non-PSRAM, non-USB pins on ESP32-S3 N16R8
+#ifndef CE2_PIN
+#define CE2_PIN    40
+#endif
+#ifndef CSN2_PIN
+#define CSN2_PIN   41
+#endif
 
 // ==== SPI BUS 2 (Hardware SPI3) ====
 // Handles CC1101_2 and LoRa
@@ -323,7 +331,8 @@ extern bool wifi_showInfo;
 // LORA_SPI removed — LoRa now shares RADIO_SPI (both FSPI)
 
 extern RF24 radio1;
-// radio2 REMOVED — single nRF24 module only
+extern RF24 radio2;
+extern void deactivateNRF2();
 
 // extern Module cc1101_module;
 // extern CC1101 cc1101;
@@ -507,6 +516,7 @@ extern bool radioOk_cc1101_2;
 extern bool radioOk_lora;
 extern bool radioOk_nfc;
 extern bool radioOk_nrf24;
+extern bool radioOk_nrf24_2;
 extern bool radioOk_ir;
 void bootRadioTest();
 String getRadioStatusJson();  // run during setup() to test all radios

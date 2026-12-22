@@ -1,6 +1,8 @@
 #include "sdr_arbiter.h"
 #include "sdr_cell_buffer.h"
 #include "sdr_scan.h"
+#include "sdr_tx_interlock.h"
+#include "sdr_tx.h"
 
 extern "C" {
 #include <esp_sdr/esp_sdr.h>
@@ -65,6 +67,8 @@ static void setPhase(SdrPhase p) {
   g_phaseSinceMs = millis();
   if (p == SDR_PHASE_RADIO_DARK) {
     setColor(160, 0, 255); // Magenta/purple = RADIO_DARK
+  } else if (p == SDR_PHASE_TX) {
+    setColor(255, 60, 0); // Red-orange = SDR TX
   }
 }
 
@@ -90,12 +94,66 @@ const char *sdr_get_phase_name() {
     case SDR_PHASE_RADIO_DARK: return "radio_dark";
     case SDR_PHASE_RESTORING:  return "restoring";
     case SDR_PHASE_SENDING:    return "sending";
+    case SDR_PHASE_TX:         return "tx";
     default:                   return "idle";
   }
 }
 
 bool sdr_is_radio_dark() {
-  return g_phase == SDR_PHASE_RADIO_DARK || g_phase == SDR_PHASE_RESTORING;
+  return g_phase == SDR_PHASE_RADIO_DARK || g_phase == SDR_PHASE_RESTORING || g_phase == SDR_PHASE_TX;
+}
+
+bool sdr_tx_window_request(const char *kind,
+                           float freqMhz,
+                           int powerDbm,
+                           int durationS,
+                           String &errOut) {
+  if (!sdr_tx_interlock_check(kind, freqMhz, powerDbm, durationS, errOut)) {
+    return false;
+  }
+  if (g_scanTask != nullptr || g_phase != SDR_PHASE_IDLE) {
+    errOut = "radio_busy";
+    return false;
+  }
+  // Map powerDbm (-20..+9) to esp_sdr_tx_set_gain step (0..17)
+  int gainIdx = (int)((powerDbm + 20) * 17 / 29);
+  if (gainIdx < 0) gainIdx = 0;
+  if (gainIdx > 17) gainIdx = 17;
+  uint32_t durMs = (durationS > 0) ? (uint32_t)durationS * 1000U : 100U;
+  if (durMs > 10000U) durMs = 10000U;
+
+  setPhase(SDR_PHASE_TX);
+  sdr_tx_record_last(kind);
+
+  bool ok = false;
+  if (sdr_radio_to_sdr()) {
+    int rc = sharkos_sdr_tx_tune((uint32_t)freqMhz, gainIdx);
+    if (rc == 0) {
+      rc = sharkos_sdr_tx_play_iq(nullptr, 0, durMs);
+    }
+    sharkos_sdr_tx_stop();
+    ok = (rc == 0);
+    if (!ok) {
+      errOut = String("tx_rc_") + String(rc);
+    }
+  } else {
+    errOut = "sdr_init_failed";
+  }
+
+  sdr_radio_to_ble();
+  setPhase(SDR_PHASE_IDLE);
+  return ok;
+}
+
+void sdr_tx_abort() {
+  g_scanStopReq = true;
+  sharkos_sdr_tx_stop();
+  if (g_phase == SDR_PHASE_TX) {
+    setPhase(SDR_PHASE_RESTORING);
+    sdr_radio_to_ble();
+    setPhase(SDR_PHASE_IDLE);
+  }
+  sdr_tx_interlock_disarm("abort");
 }
 
 bool sdr_band_to_range(int band, int32_t &lo_khz, int32_t &hi_khz) {

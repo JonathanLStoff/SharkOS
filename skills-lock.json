@@ -1,0 +1,26 @@
+{
+  "skills": {
+    "offensive-iot": {
+      "commit": "6196ba7464662de34e8744d359f175d1a7bca530",
+      "computedHash": "8c6875262e64600314c4ccb0562cafe2bdfbdafe13a8786796d64710934e614e",
+      "skillPath": "Skills/iot/offensive-iot/SKILL.md",
+      "source": "SnailSploit/Claude-Red",
+      "sourceType": "github"
+    },
+    "offensive-lorawan-sub-ghz": {
+      "commit": "6196ba7464662de34e8744d359f175d1a7bca530",
+      "computedHash": "9f0fde110b69771764c6e65371d974e16bd91f4c4ab3e3ae1fee67f0e9da6f60",
+      "skillPath": "Skills/wireless/offensive-lorawan-sub-ghz/SKILL.md",
+      "source": "SnailSploit/Claude-Red",
+      "sourceType": "github"
+    },
+    "ui-ux-pro-max": {
+      "commit": "435d25c34b0667df8b62fd31f18866adf9fd948a",
+      "computedHash": "09113255ab99602124d90573105c7a59903d45fc54db9d686929acf24d0ecc19",
+      "skillPath": ".claude/skills/ui-ux-pro-max/SKILL.md",
+      "source": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

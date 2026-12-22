@@ -65,6 +65,8 @@ unrelated to this file.
   must be present (doctor flags missing ones).
 - Status-rule preconditions must be satisfied (the mutation layer
   enforces this; doctor reports legacy-data warnings).
+- **No stubs EVER and no placeholders:** Never close a ticket whose implementation relies on stubs, no-op fallbacks, fake/random/simulated data, `not_implemented` responses, or placeholders.
+- **Strict Intention Gate:** Do NOT move any ticket to `done` unless you are **100% sure** the user intended the feature to end up in its exact current state (no disabled flags, unrequested caps/interlocks, partial scope, or skipped behavior). If unsure in any way, ask the user before closing.
 
 <!-- issuectl-managed:start -->
 

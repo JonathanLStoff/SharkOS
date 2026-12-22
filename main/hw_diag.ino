@@ -418,11 +418,14 @@ bool hwDiagTestWifi() {
     }
   }
   WiFi.scanDelete();
+  bool apExpected = (WiFi.getMode() == WIFI_MODE_AP || WiFi.getMode() == WIFI_MODE_APSTA);
   bool apAlive = (WiFi.softAPIP() != IPAddress(0, 0, 0, 0));
-  Serial.printf("[HWDiag][WiFi] Found %d Wi-Fi network(s) | SoftAP alive=%s (%s)\n",
-                count, apAlive ? "YES" : "NO", WiFi.softAPIP().toString().c_str());
+  Serial.printf("[HWDiag][WiFi] Found %d Wi-Fi network(s) | SoftAP %s (%s)\n",
+                count,
+                !apExpected ? "OFF(BLE-locked)" : (apAlive ? "alive=YES" : "alive=NO"),
+                WiFi.softAPIP().toString().c_str());
 
-  g_hwDiag.wifi_scan_ok = (count > 0) && apAlive;
+  g_hwDiag.wifi_scan_ok = (count > 0) && (!apExpected || apAlive);
   g_hwDiag.wifi_count   = count;
   return g_hwDiag.wifi_scan_ok;
 }
@@ -695,6 +698,7 @@ bool hwDiagTestNrf24() {
 
   digitalWrite(CC1101_1_CS, HIGH);
   digitalWrite(PN532SS_PIN, HIGH);
+  deactivateNRF2();
   delay(2);
 
   bool present = radio1.begin() && radio1.isChipConnected();
@@ -709,11 +713,25 @@ bool hwDiagTestNrf24() {
     }
     radio1.stopListening();
     radio1.powerDown();
-    Serial.printf("[HWDiag][nRF24] Connected — RPD sweep active channels: %d/126\n", busyCh);
+    Serial.printf("[HWDiag][nRF24] #1 Connected — RPD sweep active channels: %d/126\n", busyCh);
   } else {
-    Serial.println("[HWDiag][nRF24] Not connected (optional)");
+    Serial.println("[HWDiag][nRF24] #1 Not connected (optional)");
   }
   deactivateNRF1();
+
+  bool present2 = radio2.begin() && radio2.isChipConnected();
+  if (present2) {
+    radio2.powerDown();
+    Serial.println("[HWDiag][nRF24] #2 Connected (CE=40 CSN=41)");
+    if (!nrf2Tx) nrf2Tx = new NRF24Transceiver(&radio2);
+  } else {
+    Serial.println("[HWDiag][nRF24] #2 Not connected (optional, CE=40 CSN=41)");
+  }
+  deactivateNRF2();
+  radioOk_nrf24_2 = present2;
+
+  byte cc1Ver = cc1101_driver_1.SpiReadStatus(0x31);
+  Serial.printf("[HWDiag][nRF24] Post-probe CC1101 #1 VER=0x%02X (%s)\n", cc1Ver, cc1Ver == 0x14 ? "OK" : "FAIL");
 
   radioOk_nrf24 = present;
   g_hwDiag.nrf24_present = present;

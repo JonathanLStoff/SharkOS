@@ -1,9 +1,9 @@
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const SESSION_PREFIX: &str = "sharkos-sniffer-session-";
 
@@ -56,7 +56,9 @@ struct RecorderStore {
 impl RecorderStore {
     fn new(base_dir: &Path) -> Result<Self, String> {
         let path = session_db_path(base_dir)?;
-        let conn = Connection::open(&path).map_err(|e| format!("open recorder db: {e}"))?;
+        let conn = Connection::open(&path).map_err(|e| format!("open recorder db {}: {e}", path.display()))?;
+        conn.busy_timeout(Duration::from_millis(3000))
+            .map_err(|e| format!("set busy timeout: {e}"))?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -82,7 +84,10 @@ impl RecorderStore {
         if entries.is_empty() {
             return self.stats();
         }
-        let tx = self.conn.transaction().map_err(|e| format!("begin tx: {e}"))?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("begin immediate tx: {e}"))?;
         {
             let mut stmt = tx
                 .prepare(
@@ -108,12 +113,15 @@ impl RecorderStore {
     }
 
     fn clear(&mut self) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM sniffer_packets", [])
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("begin clear tx: {e}"))?;
+        tx.execute("DELETE FROM sniffer_packets", [])
             .map_err(|e| format!("clear recorder db: {e}"))?;
-        self.conn
-            .execute("DELETE FROM sqlite_sequence WHERE name = 'sniffer_packets'", [])
+        tx.execute("DELETE FROM sqlite_sequence WHERE name = 'sniffer_packets'", [])
             .map_err(|e| format!("reset recorder sequence: {e}"))?;
+        tx.commit().map_err(|e| format!("commit clear tx: {e}"))?;
         self.conn
             .execute_batch("VACUUM")
             .map_err(|e| format!("vacuum recorder db: {e}"))?;
@@ -186,41 +194,70 @@ impl RecorderStore {
     }
 
     fn export_csv(&self, path: &str, min_rssi: i64, min_len: i64) -> Result<SnifferSessionStats, String> {
-        let mut writer = csv::Writer::from_path(path).map_err(|e| format!("open csv writer: {e}"))?;
-        writer
-            .write_record([
-                "time",
-                "frequency_mhz",
-                "modulation",
-                "rssi",
-                "data_length",
-                "raw_data_hex",
-            ])
-            .map_err(|e| format!("write csv header: {e}"))?;
-
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT timestamp_ms, freq, mod_name, rssi, len, data
-                 FROM sniffer_packets
-                 WHERE rssi >= ?1 AND len >= ?2
-                 ORDER BY id ASC",
-            )
-            .map_err(|e| format!("prepare csv query: {e}"))?;
-        let mut rows = stmt.query(params![min_rssi, min_len]).map_err(|e| format!("query csv rows: {e}"))?;
-        while let Some(row) = rows.next().map_err(|e| format!("iterate csv rows: {e}"))? {
+        let target = Path::new(path);
+        let tmp_path = PathBuf::from(format!("{path}.tmp"));
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create export dir '{}': {e}", parent.display()))?;
+            }
+        }
+        let write_result = (|| -> Result<(), String> {
+            let file = File::create(&tmp_path)
+                .map_err(|e| format!("create temp export '{}': {e}", tmp_path.display()))?;
+            let mut writer = csv::Writer::from_writer(file);
             writer
                 .write_record([
-                    row.get::<_, i64>(0).map_err(|e| format!("csv timestamp: {e}"))?.to_string(),
-                    row.get::<_, f64>(1).map_err(|e| format!("csv freq: {e}"))?.to_string(),
-                    row.get::<_, String>(2).map_err(|e| format!("csv mod: {e}"))?,
-                    row.get::<_, i64>(3).map_err(|e| format!("csv rssi: {e}"))?.to_string(),
-                    row.get::<_, i64>(4).map_err(|e| format!("csv len: {e}"))?.to_string(),
-                    row.get::<_, String>(5).map_err(|e| format!("csv data: {e}"))?,
+                    "time",
+                    "frequency_mhz",
+                    "modulation",
+                    "rssi",
+                    "data_length",
+                    "raw_data_hex",
                 ])
-                .map_err(|e| format!("write csv row: {e}"))?;
+                .map_err(|e| format!("write csv header '{}': {e}", tmp_path.display()))?;
+
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT timestamp_ms, freq, mod_name, rssi, len, data
+                     FROM sniffer_packets
+                     WHERE rssi >= ?1 AND len >= ?2
+                     ORDER BY id ASC",
+                )
+                .map_err(|e| format!("prepare csv query: {e}"))?;
+            let mut rows = stmt
+                .query(params![min_rssi, min_len])
+                .map_err(|e| format!("query csv rows: {e}"))?;
+            while let Some(row) = rows.next().map_err(|e| format!("iterate csv rows: {e}"))? {
+                writer
+                    .write_record([
+                        row.get::<_, i64>(0).map_err(|e| format!("csv timestamp: {e}"))?.to_string(),
+                        row.get::<_, f64>(1).map_err(|e| format!("csv freq: {e}"))?.to_string(),
+                        row.get::<_, String>(2).map_err(|e| format!("csv mod: {e}"))?,
+                        row.get::<_, i64>(3).map_err(|e| format!("csv rssi: {e}"))?.to_string(),
+                        row.get::<_, i64>(4).map_err(|e| format!("csv len: {e}"))?.to_string(),
+                        row.get::<_, String>(5).map_err(|e| format!("csv data: {e}"))?,
+                    ])
+                    .map_err(|e| format!("write csv row '{}': {e}", tmp_path.display()))?;
+            }
+            writer
+                .flush()
+                .map_err(|e| format!("flush csv '{}': {e}", tmp_path.display()))?;
+            let file = writer
+                .into_inner()
+                .map_err(|e| format!("finalize csv '{}': {}", tmp_path.display(), e.error()))?;
+            file.sync_all()
+                .map_err(|e| format!("sync csv '{}': {e}", tmp_path.display()))?;
+            drop(file);
+            fs::rename(&tmp_path, target)
+                .map_err(|e| format!("rename '{}' -> '{}': {e}", tmp_path.display(), target.display()))?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
         }
-        writer.flush().map_err(|e| format!("flush csv: {e}"))?;
         self.stats()
     }
 

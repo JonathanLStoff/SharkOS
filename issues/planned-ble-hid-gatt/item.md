@@ -31,3 +31,7 @@ Confirmed CMD_BLE_GATT_EXPLORE (ble.gatt.explore) is implemented in main/events.
 ### 2026-12-21T22:37:26Z · @antigravity
 
 Verified ble.gatt.explore (mac 50:16:F4:49:C8:3F) dequeued, dispatched, and cleanly restored NimBLE advertising on COM4.
+
+### 2026-12-22T04:44:40Z · @agent
+
+Live COM4 verification (2026-12-21): ble.gatt.explore (mac c0:23:8d:6c:99:11) dispatched cleanly and notified GATT att_handle=20 without dropping the Android phone connection. Kept open pending BLE HID (Mouse/Keyboard/Script) re-port and full service/characteristic listing against a connectable peripheral.

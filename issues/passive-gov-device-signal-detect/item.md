@@ -2,7 +2,7 @@
 created: 2026-12-21
 updated: 2026-12-21
 type: feature
-status: open
+status: testing
 priority: low
 epic: epic-planned-wifi-ble-tools
 labels: [planned, wifi, ble]
@@ -41,3 +41,7 @@ Added on-device gov_sig.{h,cpp} mirroring signatures.json, wired gov tagging + <
 ### 2026-12-21T22:37:26Z · @antigravity
 
 Upgraded signatures.json (v2.0.0) & main/gov_sig.cpp to US-50-states coverage: Flock V2 (70:C9:4E) + ext battery (58:8E:81), Vigilant/Genetec AutoVu/Leonardo ELSAG/SignalTrace/Rekor, Cradlepoint (00:30:44, 74:4C:A1), all 50 state police/highway patrol acronyms, DOT/511, Fire/EMS.
+
+### 2026-12-22T04:40:41Z · @agent
+
+Verified live Wi-Fi (9 APs) and BLE (17 devs) scans on COM4 with SoftAP-lock diag fix (overall: pass). Signature matching (signatures.json v2.0.0 + main/gov_sig.cpp) is already active on-device. Moved to testing pending a real public-safety/ALPR hardware match in range.

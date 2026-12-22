@@ -64,27 +64,17 @@ void wifiCtrlSetup() {
                 SHARK_AP_SSID, SHARK_CTRL_PORT);
 }
 
-// ── Lock exclusivity to one transport, tearing the other down ─────────────
-// which = XPORT_BLE  → BLE won: shut the WiFi AP + server.
-// which = XPORT_WIFI → WiFi won: stop BLE advertising so no new BLE clients.
+// ── Record active transport without locking out the peer channel ─────────
+// Both BLE GATT and Wi-Fi SoftAP TCP (port 5555) stay enabled simultaneously.
 void sharkLockTransport(int which) {
-  if (g_activeTransport != XPORT_NONE) return; // already locked
-  g_activeTransport = which;
-
+  if (g_activeTransport == XPORT_NONE) {
+    g_activeTransport = which;
+  }
   if (which == XPORT_BLE) {
-    Serial.println("[WiFiCtrl] BLE paired first — disabling WiFi control until reboot");
-    wifiCtrlStopServer();
-    WiFi.softAPdisconnect(true);
-    ctrlLockedOut = true;
+    Serial.println("[WiFiCtrl] BLE paired — keeping Wi-Fi SoftAP control alive");
   } else if (which == XPORT_WIFI) {
-    Serial.println("[WiFiCtrl] WiFi client paired first — disabling BLE until reboot");
-    pairingMode = false; // stop the pairing-mode blink; we're "connected"
-    BLEAdvertising adv = BLE.getAdvertising();
-    adv.stop();
-    // Drop any half-open BLE link that has not yet paired.
-    if (pServer && anyConnected) {
-      for (auto &ci : pServer.getConnections()) pServer.disconnect(ci.getHandle());
-    }
+    Serial.println("[WiFiCtrl] WiFi client connected — keeping BLE control alive");
+    pairingMode = false;
   }
 }
 
@@ -121,20 +111,13 @@ void wifiCtrlLoop() {
     }
     WiFiClient incoming = ctrlServer.available();
     if (incoming) {
-      if (g_activeTransport == XPORT_BLE) {
-        // BLE already owns the device — refuse.
-        incoming.stop();
-      } else {
-        ctrlClient = incoming;
-        ctrlClient.setNoDelay(true);
-        ctrlLineBuf = "";
-        g_wifiClientConnected = true;
-        // A WiFi client connecting to the hidden AP + control port counts as
-        // the WiFi "pair" — lock out BLE now.
-        sharkLockTransport(XPORT_WIFI);
-        Serial.println("[WiFiCtrl] control client connected");
-        ctrlClient.print("sharkos:wifi:ready\n");
-      }
+      ctrlClient = incoming;
+      ctrlClient.setNoDelay(true);
+      ctrlLineBuf = "";
+      g_wifiClientConnected = true;
+      sharkLockTransport(XPORT_WIFI);
+      Serial.println("[WiFiCtrl] control client connected");
+      ctrlClient.print("sharkos:wifi:ready\n");
     }
     return;
   }

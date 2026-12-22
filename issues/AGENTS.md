@@ -26,3 +26,7 @@ source of truth and `issuectl skill install --force` refreshes the skills.
 Repository-specific policy, together with a field and status-transition
 reference derived from the live schema, lives in `.issuectl/AGENTS.md` when
 the repository has opted in with `issuectl init` or `issuectl agents init`.
+
+## Mandatory Rules for All Agents
+- **No stubs EVER and no placeholders:** Never write, keep, or introduce stub implementations, no-op fallbacks, fake/random/simulated data, `not_implemented` responses, or placeholder code paths. Implement the real feature or leave the ticket `open` and report it in chat.
+- **Strict Intention Gate before `done`:** Do NOT move any ticket to `done` unless you are **100% sure** the user intended the feature to end up in its exact current state (no disabled flags, unrequested caps/interlocks, narrowed scope, or skipped behavior). If unsure in any way, check with the user before completing.
